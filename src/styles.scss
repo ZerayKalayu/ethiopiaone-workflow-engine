@@ -1,0 +1,32 @@
+html, body {
+  height: 100%;
+  margin: 0;
+  font-family: Roboto, "Helvetica Neue", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* bpmn-js canvas host must have an explicit size or the SVG collapses to 0x0 */
+.bpmn-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+/* Recolor the default bpmn-js palette / context-pad so it fits the app theme */
+.djs-palette {
+  border-radius: 8px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}
+
+.bjs-powered-by {
+  display: none !important;
+}
+
+/* Highlights the flow node(s) a simulated token currently occupies */
+.token-active .djs-visual > :first-child {
+  stroke: #ff6f00 !important;
+  stroke-width: 3px !important;
+  filter: drop-shadow(0 0 4px rgba(255, 111, 0, 0.6));
+}
