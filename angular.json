@@ -3,7 +3,7 @@
   "version": 1,
   "newProjectRoot": "projects",
   "projects": {
-    "ethiopiaone-workflow-engine": {
+    "ethiopiaone-workflow-modeler": {
       "projectType": "application",
       "schematics": {},
       "root": "",
@@ -13,7 +13,7 @@
         "build": {
           "builder": "@angular-devkit/build-angular:application",
           "options": {
-            "outputPath": "dist/ethiopiaone-workflow-engine",
+            "outputPath": "dist/ethiopiaone-workflow-modeler",
             "index": "src/index.html",
             "browser": "src/main.ts",
             "polyfills": ["zone.js"],
@@ -26,6 +26,19 @@
               "node_modules/bpmn-js/dist/assets/bpmn-font/css/bpmn.css",
               "node_modules/bpmn-js/dist/assets/bpmn-font/css/bpmn-codes.css",
               "node_modules/bpmn-js/dist/assets/bpmn-font/css/bpmn-embedded.css",
+              "node_modules/dmn-js/dist/assets/diagram-js.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-shared.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-drd.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-decision-table.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-decision-table-controls.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-literal-expression.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-boxed-expression.css",
+              "node_modules/dmn-js/dist/assets/dmn-js-boxed-expression-controls.css",
+              "node_modules/dmn-js/dist/assets/dmn-font/css/dmn.css",
+              "node_modules/dmn-js/dist/assets/dmn-font/css/dmn-codes.css",
+              "node_modules/dmn-js/dist/assets/dmn-font/css/dmn-embedded.css",
+              "node_modules/@bpmn-io/form-js/dist/assets/form-js.css",
+              "node_modules/@bpmn-io/form-js-editor/dist/assets/form-js-editor.css",
               "src/styles.scss"
             ],
             "scripts": []
@@ -33,7 +46,7 @@
           "configurations": {
             "production": {
               "budgets": [
-                { "type": "initial", "maximumWarning": "2mb", "maximumError": "3mb" },
+                { "type": "initial", "maximumWarning": "3mb", "maximumError": "4mb" },
                 { "type": "anyComponentStyle", "maximumWarning": "16kb", "maximumError": "32kb" }
               ],
               "outputHashing": "all"
@@ -50,8 +63,8 @@
         "serve": {
           "builder": "@angular-devkit/build-angular:dev-server",
           "configurations": {
-            "production": { "buildTarget": "ethiopiaone-workflow-engine:build:production" },
-            "development": { "buildTarget": "ethiopiaone-workflow-engine:build:development" }
+            "production": { "buildTarget": "ethiopiaone-workflow-modeler:build:production" },
+            "development": { "buildTarget": "ethiopiaone-workflow-modeler:build:development" }
           },
           "defaultConfiguration": "development"
         }

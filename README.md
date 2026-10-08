@@ -1,6 +1,6 @@
-# EthiopiaOne Workflow Engine
+# EthiopiaOne Workflow Modeler
 
-An Angular 17 workflow/BPMN modeling app in the spirit of **Camunda Modeler**, built on
+An Angular 17 BPMN modeling app in the spirit of Camunda Modeler (Desktop), built on
 top of [bpmn-js](https://github.com/bpmn-io/bpmn-js). Same architectural style as the
 `dynamic-form-builder` project this was modeled after: standalone components, Angular
 Material, signal-based services, no NgModules.
@@ -17,7 +17,7 @@ Material, signal-based services, no NgModules.
     `.bpmn`/`.svg`, "Save Draft" and "Deploy" (bumps the version and marks the
     definition as deployed).
   - **Custom properties panel** — a hand-rolled panel (no `bpmn-js-properties-panel`
-    dependency) that edits id/name/documentation plus EthiopiaOne-engine-specific
+    dependency) that edits id/name/documentation plus     EthiopiaOne-modeler-specific
     attributes contributed via a custom `ethio:` BPMN moddle extension
     (`src/app/modeler/ethio-moddle-extension.ts`): `assignee`, `candidateGroups`,
     `formKey`, `dueDate`, `priority` on tasks, and `versionTag`/`owner` on the process.
@@ -35,12 +35,12 @@ Material, signal-based services, no NgModules.
 ```
 src/app/
   models/workflow.model.ts            Domain types (WorkflowDefinition, simulation state)
-  services/workflow-engine.service.ts Signal-based process-definition repository (localStorage)
+  services/workflow-modeler.service.ts Signal-based process-definition repository (localStorage)
   services/bpmn-simulation.service.ts Token-walk simulation over the bpmn-js element registry
   dashboard/                          Process list screen
   modeler/
     bpmn-canvas.component.ts          Thin wrapper that owns the bpmn-js Modeler lifecycle
-    ethio-moddle-extension.ts         Custom BPMN attribute schema (the "engine" bit)
+    ethio-moddle-extension.ts         Custom BPMN attribute schema (the "modeler" bit)
     default-bpmn-template.ts          Starter XML for brand-new diagrams
     bpmn-modeler-page.component.ts    Route container wiring canvas + toolbar + panels
     toolbar/                          Modeler toolbar (dumb component, emits actions)
@@ -63,7 +63,7 @@ npm run build    # production build to dist/
   (grouped sections, extension-element editors, etc.) — the `ethio:` moddle extension
   already defined here is compatible with that library's provider API.
 - The dashboard/repository currently lives in `localStorage`. Swap
-  `WorkflowEngineService` for an `HttpClient`-backed implementation to talk to a real
+  `WorkflowModelerService` for an `HttpClient`-backed implementation to talk to a real
   backend (e.g. a Camunda 8/Zeebe REST gateway, or your own engine) without touching any
   other component.
 - The simulation panel is intentionally simple. A real "run" feature would need gateway

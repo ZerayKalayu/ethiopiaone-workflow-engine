@@ -1,9 +1,17 @@
 import { Routes } from "@angular/router";
-import { WorkflowDashboardComponent } from "./dashboard/workflow-dashboard.component";
+import { UnsavedChangesGuard } from "./core/guards/unsaved-changes.guard";
 import { BpmnModelerPageComponent } from "./modeler/bpmn-modeler-page.component";
 
 export const routes: Routes = [
-  { path: "", component: WorkflowDashboardComponent },
-  { path: "modeler/:id", component: BpmnModelerPageComponent },
-  { path: "**", redirectTo: "" },
+  {
+    path: "",
+    pathMatch: "full",
+    redirectTo: "modeler",
+  },
+  {
+    path: "modeler",
+    component: BpmnModelerPageComponent,
+    canDeactivate: [UnsavedChangesGuard],
+  },
+  { path: "**", redirectTo: "modeler" },
 ];

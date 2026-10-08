@@ -1,0 +1,270 @@
+import type { FormJsonSchema, FormJsSchema } from "../models/form.model";
+
+/**
+ * Translation between the form-js editor document and the JSON Schema the
+ * backend persists.
+ *
+ * <p>Both directions are exported and pure so they can be unit tested without
+ * a DOM or the real editor, which is the only practical way to test a round
+ * trip: the editor's schema is a layout tree, and "did we lose a field?" is the
+ * question that matters.</p>
+ *
+ * <p>The conversion is deliberately lossy in one direction only. Going to JSON
+ * Schema, layout (rows, ordering, grouping) is dropped because `properties` has
+ * nowhere to put it; coming back, the fields are laid out in a single vertical
+ * stack in the order the keys appear. Field meaning is preserved in both
+ * directions.</p>
+ */
+
+/** An empty form-js document, so a new form opens on a blank canvas. */
+export function buildEmptyFormSchema(): FormJsSchema {
+  return { type: "default", keyed: true, components: [] };
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+/** form-js component types that carry no data of their own. */
+const CONTAINER_TYPES = new Set(["default", "text", "html"]);
+
+function asRecord(value: unknown): UnknownRecord {
+  return value && typeof value === "object" ? (value as UnknownRecord) : {};
+}
+
+/**
+ * Walks the editor's component tree depth-first, yielding every data-bearing
+ * component in document order. Containers (`default`, layout `text`, raw `html`)
+ * are descended into rather than emitted, which is what makes a form nested in
+ * rows or panels come out as a flat list of fields.
+ */
+function* dataComponents(components: unknown[]): Generator<UnknownRecord> {
+  for (const raw of components) {
+    const component = asRecord(raw);
+    const children = component["components"];
+    if (Array.isArray(children) && (CONTAINER_TYPES.has(String(component["type"])) || !component["key"])) {
+      // A container, or a row/panel: recurse, and do not treat it as a field.
+      yield* dataComponents(children);
+      continue;
+    }
+    if (!component["key"]) {
+      continue;
+    }
+    yield component;
+  }
+}
+
+/** Whether form-js marks this component as required. */
+function isRequired(component: UnknownRecord): boolean {
+  const validate = asRecord(component["validate"]);
+  if (validate["required"] === true) {
+    return true;
+  }
+  return component["required"] === true;
+}
+
+/**
+ * The `values` option list, in whichever of the two shapes form-js accepts.
+ * Static selects use `valuesSource: 'static'` with `values`; dynamic ones use
+ * `valuesSource: 'dynamic'` with an `options` expression, which has no JSON
+ * Schema equivalent and is dropped.
+ */
+function staticValues(component: UnknownRecord): unknown[] | undefined {
+  if (component["valuesSource"] !== "static") {
+    return undefined;
+  }
+  const values = component["values"];
+  if (!Array.isArray(values) || values.length === 0) {
+    return undefined;
+  }
+  return values.map((entry) => {
+    const option = asRecord(entry);
+    return option["value"] !== undefined ? option["value"] : entry;
+  });
+}
+
+/**
+ * form-js editor document to the JSON Schema stored in `form_definition.fields`.
+ *
+ * <p>Field metadata that JSON Schema has no home for (`label`, `min`, `max`,
+ * `maxLength`, `description`) is written into the property as a sibling of the
+ * JSON-Schema keywords, under an `x-form-js` bag, so a round trip through the
+ * backend does not lose the editor's presentation choices.</p>
+ */
+export function toJsonSchema(formJsSchema: FormJsSchema): FormJsonSchema {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+
+  for (const component of dataComponents(formJsSchema.components ?? [])) {
+    const key = String(component["key"]);
+    const extras: UnknownRecord = {};
+    // `title` is JSON Schema's own annotation for a human-readable name, so it
+    // is what the schema carries - not a private `label` sibling only this
+    // codec understands. Anything rendering the schema without knowing about
+    // form-js (the citizen apply page, a hand-written fixture) then shows the
+    // same name the designer typed.
+    if (component["label"] !== undefined) {
+      extras["title"] = component["label"];
+    }
+    if (component["description"] !== undefined) {
+      extras["description"] = component["description"];
+    }
+    for (const attribute of ["min", "max", "maxLength"]) {
+      if (component[attribute] !== undefined) {
+        extras[attribute] = component[attribute];
+      }
+    }
+    const values = staticValues(component);
+    if (values) {
+      extras["enum"] = values;
+    }
+    if (component["type"] !== undefined) {
+      // The form-js component type is what the renderer needs to pick a
+      // control; JSON Schema only knows about string/number/boolean.
+      extras["x-form-js-type"] = component["type"];
+    }
+
+    const property: UnknownRecord = { ...extras };
+    const propertyType = jsonSchemaType(String(component["type"] ?? ""));
+    if (propertyType) {
+      property["type"] = propertyType;
+    }
+    properties[key] = property;
+
+    if (isRequired(component)) {
+      required.push(key);
+    }
+  }
+
+  const schema: FormJsonSchema = { type: "object", properties };
+  if (required.length > 0) {
+    schema["required"] = required;
+  }
+  return schema;
+}
+
+/**
+ * JSON Schema primitive for a form-js component type, or undefined when the
+ * component carries no data of its own.
+ *
+ * The names are form-js 2.x's (`select`, not the 1.x `dropdown`; `datetime`,
+ * `checklist`, `taglist`, `filepicker`). A wrong name here is not a cosmetic
+ * slip: it is written into the schema as `x-form-js-type` and read back to build
+ * the component, and an unknown type is rejected by the renderer at import time
+ * ("form field of type &lt;x&gt; not supported") - so the form would come back
+ * from the server as a document nothing can display.
+ */
+function jsonSchemaType(formJsType: string): string | undefined {
+  switch (formJsType) {
+    case "number":
+      return "number";
+    case "checkbox":
+      return "boolean";
+    case "textfield":
+    case "textarea":
+    case "select":
+    case "datetime":
+    case "filepicker":
+    case "radio":
+    case "checklist":
+    case "taglist":
+      return "string";
+    default:
+      // Layout and container components (default, text, html, group, table,
+      // dynamiclist, button, image, spacer, documentPreview, iframe). `dropdown`,
+      // `numberfield`, `emailfield`, `tel` and `url` are form-js 1.x names kept
+      // here so a document authored before the upgrade still round-trips.
+      return formJsType === "dropdown" ||
+        formJsType === "numberfield" ||
+        formJsType === "emailfield" ||
+        formJsType === "tel" ||
+        formJsType === "url"
+        ? "string"
+        : undefined;
+  }
+}
+
+/** The field keys of a stored JSON Schema, in the order JSON preserves them. */
+export function fieldKeys(jsonSchema: FormJsonSchema): string[] {
+  const properties = jsonSchema["properties"];
+  if (!properties || typeof properties !== "object") {
+    return [];
+  }
+  return Object.keys(properties as UnknownRecord);
+}
+
+/**
+ * JSON Schema back to a form-js editor document.
+ *
+ * <p>Each property becomes one field in a single stack. `x-form-js-type` is
+ * preferred over the JSON Schema primitive so a dropdown authored in the editor
+ * comes back as a dropdown and not as a textfield, and the editor's extra
+ * attributes are reapplied from the property they were read from.</p>
+ */
+export function fromJsonSchema(jsonSchema: FormJsonSchema): FormJsSchema {
+  const properties = asRecord(jsonSchema["properties"]);
+  const required = new Set(
+    Array.isArray(jsonSchema["required"]) ? (jsonSchema["required"] as string[]) : []
+  );
+
+  const components = Object.entries(properties).map(([key, raw]) => {
+    const property = asRecord(raw);
+    const allowed = Array.isArray(property["enum"]) ? (property["enum"] as unknown[]) : [];
+    // An enum with no recorded form-js type is a select, not a text field: the
+    // choices are in the schema, and reloading them as a text field would drop
+    // them from the very next save. The type name has to be form-js 2.x's
+    // ("select") - anything else is refused at import with "form field of type
+    // <x> not supported", which leaves a stored form that cannot be reopened.
+    const formJsType = String(
+      property["x-form-js-type"] ??
+        (allowed.length > 0 ? "select" : formJsTypeFor(String(property["type"] ?? ""))),
+    );
+
+    const component: UnknownRecord = {
+      id: key,
+      key,
+      type: formJsType,
+      // `title` is what this codec writes; `label` is accepted because schemas
+      // authored before that switch - or by hand - use it.
+      label: firstDefined(property["title"], property["label"]) ?? key,
+    };
+
+    if (property["description"] !== undefined) {
+      component["description"] = property["description"];
+    }
+    for (const attribute of ["min", "max", "maxLength"]) {
+      if (property[attribute] !== undefined) {
+        component[attribute] = property[attribute];
+      }
+    }
+    if (required.has(key)) {
+      component["validate"] = { required: true };
+    }
+    if (allowed.length > 0) {
+      component["valuesSource"] = "static";
+      component["values"] = allowed.map((value) => ({ value }));
+    }
+    return component;
+  });
+
+  return { type: "default", keyed: true, components };
+}
+
+/** The form-js component type for a JSON Schema primitive. */
+function formJsTypeFor(jsonSchemaType: string): string {
+  switch (jsonSchemaType) {
+    case "number":
+    case "integer":
+      return "number";
+    case "boolean":
+      return "checkbox";
+    default:
+      return "textfield";
+  }
+}
+
+/** The first argument that is neither undefined nor null. */
+function firstDefined(...values: unknown[]): unknown {
+  for (const value of values) {
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}

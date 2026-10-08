@@ -1,72 +1,604 @@
 import { CommonModule } from "@angular/common";
-import { Component, ElementRef, OnInit, ViewChild } from "@angular/core";
-import { ActivatedRoute, Router } from "@angular/router";
+import {
+  Component,
+  ElementRef,
+  NgZone,
+  OnDestroy,
+  OnInit,
+  ViewChild,
+  WritableSignal,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from "@angular/core";
+import { FormsModule } from "@angular/forms";
+import { MatButtonModule } from "@angular/material/button";
+import { MatDividerModule } from "@angular/material/divider";
+import { MatDialog, MatDialogModule } from "@angular/material/dialog";
+import { MatFormFieldModule } from "@angular/material/form-field";
+import { MatIconModule } from "@angular/material/icon";
+import { MatInputModule } from "@angular/material/input";
+import { MatMenuModule } from "@angular/material/menu";
+import { MatProgressSpinnerModule } from "@angular/material/progress-spinner";
 import { MatSnackBar, MatSnackBarModule } from "@angular/material/snack-bar";
 import { MatTabsModule } from "@angular/material/tabs";
-import { WorkflowEngineService } from "../services/workflow-engine.service";
+import { MatTooltipModule } from "@angular/material/tooltip";
+import { map } from "rxjs";
+import { AppShellService, ModelerMenuCommands } from "../core/services/app-shell.service";
+import {
+  CustomWorkflowService,
+  DeployedForm,
+  PackageFinding,
+  PackageValidationReport,
+  ProcessModelPackage,
+} from "../core/services/custom-workflow.service";
+import { FormJsSchema } from "../models/form.model";
+import { ValidationIssue } from "../models/workflow.model";
 import { BpmnSimulationService } from "../services/bpmn-simulation.service";
-import { WorkflowDefinition } from "../models/workflow.model";
+import {
+  OpenedFile,
+  RecentFile,
+  WorkflowFileService,
+} from "../services/workflow-file.service";
+import {
+  KIND_LABELS,
+  WorkflowFileKind,
+  unsupportedFileMessage,
+} from "../services/workflow-file-types";
+import {
+  WorkflowSessionService,
+  serializeFormSchema,
+} from "../services/workflow-session.service";
 import { BpmnCanvasComponent } from "./bpmn-canvas.component";
-import { ModelerToolbarComponent } from "./toolbar/modeler-toolbar.component";
+import { BindServiceDialogComponent } from "./bind-service-dialog.component";
+import { DmnCanvasComponent } from "./dmn-canvas.component";
+// Referenced only inside an `@defer` block, so the form-js bundle (~690 kB) is
+// only downloaded when a form is actually opened - same as the other canvases.
+import { FormCanvasComponent } from "./form-canvas.component";
+import { fieldKeys, toJsonSchema } from "./form-schema-codec";
+// FormHeader renders eagerly - it is a plain row of Material controls. The
+// preview is referenced only from an `@defer` block for the same reason as the
+// editor above: the form-js viewer it pulls in must stay out of the eager
+// bundle, or the 3 MB budget is blown before a form is opened. The JSON panel
+// has no such dependency, so it is a plain `@if` - see the note in the template.
+import { FormHeaderComponent } from "./form-header/form-header.component";
+import { FormJsonPanelComponent } from "./form-json-panel/form-json-panel.component";
+import { XmlPanelComponent } from "./xml-panel/xml-panel.component";
+import { FormPreviewComponent } from "./form-preview/form-preview.component";
+import { ProblemsPanelComponent } from "./problems-panel/problems-panel.component";
 import { PropertiesPanelComponent } from "./properties-panel/properties-panel.component";
 import { SimulationPanelComponent } from "./simulation-panel/simulation-panel.component";
+import { StartScreenComponent } from "../start/start-screen.component";
+import { ModelerToolbarComponent } from "./toolbar/modeler-toolbar.component";
+import { BpmnValidationService } from "./validation/bpmn-validation.service";
 
+/** Narrowest the Form Preview may be dragged. */
+const PREVIEW_MIN_WIDTH = 300;
+
+/** Never let the preview take more than this share of the editor row. */
+const PREVIEW_MAX_SHARE = 0.5;
+
+/** Default Form Preview width, before the user drags its tab. */
+const PREVIEW_DEFAULT_WIDTH = 400;
+
+/**
+ * Width of the vertical "Preview Form" strip. It sits between the Form
+ * Definition and the preview itself, so it is subtracted from the preview's
+ * share of the row to get the preview's own width.
+ */
+const PREVIEW_TAB_WIDTH = 34;
+
+/**
+ * Fallback width for form-js's Form Settings panel, used until the real one
+ * has been measured. Must match form-js's own `--properties-panel-width`
+ * default, which is what the CSS would otherwise fall back to.
+ */
+const FORM_SETTINGS_FALLBACK_WIDTH = 300;
+
+/**
+ * Fallback width of form-js's Components palette, matching its own
+ * `--palette-width` default. Used to indent the "Form definition" caption to
+ * the canvas's left edge before the real measurement lands.
+ */
+const FORM_PALETTE_FALLBACK_WIDTH = 270;
+
+/** Bounds for the bottom JSON Schema panel. */
+const JSON_MIN_HEIGHT = 120;
+const JSON_MAX_SHARE = 0.6;
+
+/**
+ * How far the pointer must travel before a press counts as a drag rather than a
+ * click. A couple of pixels of jitter is what most people do while clicking.
+ */
+const DRAG_SLOP = 3;
+const JSON_DEFAULT_HEIGHT = 220;
+
+/** Keeps a dragged panel size inside its lower and upper bounds. */
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/**
+ * The modeler screen. It hosts three interchangeable canvases - bpmn-js,
+ * dmn-js and form-js - and swaps between them on `session.mode()`.
+ *
+ * The mode owns which document is loaded; this component only wires the chrome
+ * (toolbar, details panel, validation, file commands) around it, so each canvas
+ * stays a self-contained wrapper that no other component has to know about.
+ *
+ * Each canvas is destroyed when the mode changes and recreated on the way back,
+ * which is why it re-reads the document from the session on every mount.
+ */
 @Component({
   selector: "app-bpmn-modeler-page",
   standalone: true,
   imports: [
     CommonModule,
+    FormsModule,
     MatSnackBarModule,
+    MatDialogModule,
     MatTabsModule,
+    MatProgressSpinnerModule,
+    MatFormFieldModule,
+    MatInputModule,
+    MatButtonModule,
+    MatIconModule,
+    MatMenuModule,
+    MatTooltipModule,
+    MatDividerModule,
     BpmnCanvasComponent,
+    DmnCanvasComponent,
+    FormCanvasComponent,
+    FormHeaderComponent,
+    FormPreviewComponent,
+    FormJsonPanelComponent,
+    XmlPanelComponent,
     ModelerToolbarComponent,
     PropertiesPanelComponent,
     SimulationPanelComponent,
+    ProblemsPanelComponent,
+    StartScreenComponent,
   ],
-  providers: [BpmnSimulationService],
+  providers: [BpmnSimulationService, BpmnValidationService],
   template: `
-    <ng-container *ngIf="definition as def">
+    <!--
+      No document is open yet (a fresh load, or after Close Diagram). The
+      editor chrome is only meaningful with a document behind it, so show the
+      start screen instead of an empty frame - otherwise the page renders as
+      a blank space and it looks like the app failed to boot.
+    -->
+    <app-start-screen *ngIf="!session.mode()"></app-start-screen>
+
+    <ng-container *ngIf="session.mode() as mode">
       <app-modeler-toolbar
-        [name]="def.name"
-        [version]="def.version"
-        [deployed]="def.deployed"
-        (nameChange)="onNameChange($event)"
-        (back)="goBack()"
+        [name]="displayName()"
+        [fileName]="session.fileName()"
+        [dirty]="session.dirty()"
+        [version]="displayVersion()"
+        [deployed]="displayDeployed()"
+        [deploying]="session.deploying()"
+        [deployDisabled]="deployBlocked()"
+        [panelVisible]="panelVisible()"
+        (nameChange)="rename($event)"
+        (back)="closeDocument()"
         (undo)="undo()"
         (redo)="redo()"
         (zoomIn)="zoom(1)"
         (zoomOut)="zoom(-1)"
         (zoomReset)="zoomReset()"
-        (importFile)="fileInput.click()"
-        (exportXml)="downloadXml()"
-        (exportSvg)="downloadSvg()"
-        (save)="saveDraft()"
-        (deploy)="deployDefinition()"
+        (openFile)="openFile()"
+        (exportXml)="exportXml()"
+        (exportSvg)="exportSvg()"
+        (exportDmnXml)="exportDmnXml()"
+        (exportDmnSvg)="exportDmnSvg()"
+        (save)="save()"
+        (saveAs)="saveAs()"
+        (deploy)="deploy()"
+        [processModelDisabled]="mode !== 'bpmn' || session.deploying()"
+        (deployProcessModel)="deployProcessModel()"
+        (togglePanel)="panelVisible.set(!panelVisible())"
       ></app-modeler-toolbar>
 
-      <input #fileInput type="file" accept=".bpmn,.xml" hidden (change)="onImportFile($event)" />
+      <!--
+        FORM: form-js draws no chrome of its own, so the form's own header -
+        its title and the preview toggle - sits above it, the way Camunda
+        Modeler frames its form editor.
+      -->
+      <app-form-header
+        *ngIf="mode === 'form'"
+        [name]="displayName()"
+        [previewVisible]="previewVisible()"
+        (nameChange)="rename($event)"
+        (togglePreview)="togglePreview()"
+      ></app-form-header>
 
-      <div class="layout">
-        <main class="canvas-pane">
+      <div
+        #layout
+        class="layout"
+        [class.layout--with-panel]="sidePaneVisible()"
+        [class.layout--form]="mode === 'form'"
+      >
+        <!--
+          BPMN and DMN bring their own everything, so the row is just the canvas.
+        -->
+        <main
+          class="canvas-pane"
+          #canvasPane
+          [style.--preview-slot-w.px]="previewSlotWidth()"
+          [style.--preview-pane-w.px]="previewPaneWidth()"
+          [style.--settings-w.px]="settingsWidth()"
+          [style.--palette-w.px]="paletteWidth()"
+        >
+          <!-- BPMN: bpmn-js owns its palette, so the details panel is ours. -->
           <app-bpmn-canvas
-            [initialXml]="def.xml"
+            *ngIf="mode === 'bpmn'"
+            [initialXml]="bpmnXml()"
             (modelerReady)="onModelerReady($event)"
             (selectionChanged)="onSelectionChanged($event)"
             (diagramChanged)="onDiagramChanged()"
             (importError)="onImportError($event)"
           ></app-bpmn-canvas>
+
+          <!-- DMN: dmn-js ships its own properties panel inside the modeler. -->
+          <app-dmn-canvas
+            *ngIf="mode === 'dmn'"
+            [initialXml]="dmnXml()"
+            (modelerReady)="onDmnReady($event)"
+            (selectionChanged)="onDmnSelectionChanged($event)"
+            (diagramChanged)="onDmnChanged()"
+            (importError)="onImportError($event)"
+          ></app-dmn-canvas>
+
+          <!--
+            FORM: form-js renders palette + canvas + properties panel itself,
+            so it takes the whole row. Same split as the preview: @if owns the
+            mode, @defer keeps form-js out of the eager bundle.
+          -->
+          @if (mode === 'form') {
+            @defer (on immediate) {
+              <app-form-canvas
+                [schema]="formInput()"
+                (editorReady)="onFormEditorReady($event)"
+                (schemaChanged)="onFormSchemaChanged()"
+                (importError)="onImportError($event)"
+              ></app-form-canvas>
+            } @placeholder {
+              <div class="canvas-loading">
+                <mat-spinner diameter="36"></mat-spinner>
+                <span>Loading form editor…</span>
+              </div>
+            }
+
+            <!--
+              The "Form definition" section header, sitting directly above the
+              drop area it names - the main white region where Text fields,
+              Text areas and File pickers are dragged in.
+
+              It cannot be nested inside the canvas itself: that region is
+              form-js's .fjs-form-container, which the library creates and owns,
+              and there is no slot to put our own element into. So it is placed
+              here, immediately after the editor, and sized to line up with the
+              canvas column exactly - the left inset skips form-js's 270px
+              palette, the right inset skips the Form Settings pane and the
+              preview dock. Both widths are custom properties measured from the
+              live DOM, so the header stays glued to the canvas even when those
+              panes are resized. It is a sibling of the editor rather than a
+              child, so it adds no padding and cannot interfere with the drop
+              target's own hit area.
+
+              Sentence case, per the design: the form header bar owns the
+              document's *name*, this owns the *section's* name.
+            -->
+            <div class="form-canvas-header">Form definition</div>
+
+            <!--
+              FORM PREVIEW, wedged between the Form Definition and the Form
+              Settings so the reading order stays
+              [Components | Form Definition | Preview Form | Form Settings].
+
+              Those first, second and fourth panes are form-js's own - its editor
+              is a single flex row (palette 270px | canvas flex:1 | settings
+              300px) and it offers no slot to put anything else into. So rather
+              than fight the flex row, we open a gap in it: a left margin on
+              .fjs-properties-panel-container pushes the settings pane right and
+              starves the canvas, and this absolutely positioned dock - taken out
+              of flow, anchored to the canvas pane's right edge minus the
+              measured settings width - drops into exactly that gap. Widths come
+              from custom properties rather than inline styles so the CSS owns
+              the arithmetic; --settings-w has a fallback matching form-js's own
+              --properties-panel-width, so the first paint is right before the
+              measurement lands.
+
+              Two blocks, because the two halves of the dock have opposite needs.
+              The tab is plain Material and must be visible immediately - it is
+              the control that opens the preview - so it renders eagerly. The
+              preview itself pulls in ~1 MB of form-js viewer that must stay out
+              of the eager chunk, so it is the deferred one. Folding the viewer
+              into the editor's defer block instead would have been simpler and
+              would have cost a second eager chunk: main.js went 3.79 MB to
+              4.73 MB the first time this was written without it.
+
+              Both are @if for the *mode* and @defer for the *bundle*. A "when"
+              trigger is one-way, so a defer block that had loaded once stayed
+              mounted for the rest of the session - it followed the user into
+              BPMN and DMN mode, where its panes broke the canvas grid - and a
+              plain @if would have pulled form-js into main.
+            -->
+            <div class="preview-dock">
+              <!--
+                The vertical "Form Preview" strip: click it to show the preview,
+                click it again - or press the >| close button in the preview's
+                own header - to hide it. It never disappears, so the preview is
+                always one click away. It doubles as the grab strip that
+                resizes the boundary with the Form Definition.
+              -->
+              <div
+                class="preview-tab"
+                role="separator"
+                aria-orientation="vertical"
+                [attr.aria-valuenow]="previewVisible() ? previewWidth() : 0"
+                [attr.aria-label]="
+                  previewVisible() ? 'Form Preview' : 'Show Form Preview'
+                "
+                [matTooltip]="
+                  previewVisible()
+                    ? 'Drag to resize, click to close the preview'
+                    : 'Show Form Preview'
+                "
+                matTooltipPosition="left"
+                (pointerdown)="startPreviewResize($event)"
+                (click)="togglePreviewFromTab()"
+              >
+                <span class="preview-tab__label">Form Preview</span>
+              </div>
+
+              @if (previewVisible()) {
+                @defer (on immediate) {
+                  <aside class="preview-pane">
+                    <app-form-preview
+                      [schema]="formSchema()"
+                      [empty]="formIsEmpty()"
+                      (close)="previewVisible.set(false)"
+                    ></app-form-preview>
+                  </aside>
+                }
+              }
+            </div>
+          }
         </main>
 
-        <aside class="side-pane">
-          <mat-tab-group animationDuration="150ms">
+        <aside class="side-pane" *ngIf="sidePaneVisible()">
+          <mat-tab-group
+            animationDuration="150ms"
+            [(selectedIndex)]="tabIndex"
+          >
             <mat-tab label="Properties">
-              <app-properties-panel [modeler]="modeler" [element]="selectedElement"></app-properties-panel>
+              <app-properties-panel
+                [modeler]="modeler"
+                [element]="selectedElement"
+              ></app-properties-panel>
             </mat-tab>
             <mat-tab label="Run">
-              <app-simulation-panel [modeler]="modeler" [definitionId]="def.id"></app-simulation-panel>
+              <app-simulation-panel
+                [modeler]="modeler"
+                [definitionId]="bpmnDocument()?.id ?? ''"
+              ></app-simulation-panel>
+            </mat-tab>
+            <mat-tab label="Problems">
+              <app-problems-panel
+                [issues]="allIssues()"
+                (select)="focusIssue($event)"
+              ></app-problems-panel>
             </mat-tab>
           </mat-tab-group>
         </aside>
+      </div>
+
+      <!--
+        JSON toggle: the complete JSON Schema of the Form Definition, docked
+        above the bottom bar and toggled from it - the same place Camunda
+        Modeler keeps its JSON view.
+
+        Structural @if rather than @defer: a defer block is a one-way trigger,
+        so once it has loaded, flipping the condition back to false leaves it
+        mounted - the panel could be opened but never closed. Nothing is lost
+        by not deferring it: this panel is plain Material plus the same
+        toJsonSchema call the deploy path already makes eagerly, so it drags no
+        form-js code into the initial bundle. It is re-created on every open, so
+        it always mirrors the current document.
+      -->
+      @if (mode === 'form' && jsonVisible()) {
+        <div class="json-pane" [style.height.px]="jsonHeight()">
+          <div
+            class="splitter splitter--horizontal"
+            role="separator"
+            aria-orientation="horizontal"
+            matTooltip="Drag to resize"
+            matTooltipPosition="left"
+            (pointerdown)="startJsonResize($event)"
+          ></div>
+          <app-form-json-panel
+            [formSchema]="formSchema()"
+            (close)="jsonVisible.set(false)"
+          ></app-form-json-panel>
+        </div>
+      }
+
+      <!--
+        XML toggle: formatted XML of the active BPMN diagram or DMN decision table,
+        docked above the bottom bar with height resizing - matching Camunda Modeler
+        and the Form JSON panel.
+      -->
+      @if ((mode === 'bpmn' || mode === 'dmn') && xmlVisible()) {
+        <div class="xml-pane" [style.height.px]="xmlHeight()">
+          <div
+            class="splitter splitter--horizontal"
+            role="separator"
+            aria-orientation="horizontal"
+            matTooltip="Drag to resize"
+            matTooltipPosition="left"
+            (pointerdown)="startXmlResize($event)"
+          ></div>
+          <app-xml-panel
+            [xml]="xmlContent()"
+            [title]="mode === 'bpmn' ? 'BPMN 2.0 XML' : 'DMN 1.3 XML'"
+            (close)="xmlVisible.set(false)"
+          ></app-xml-panel>
+        </div>
+      }
+
+      <!--
+        Form documents are anchored to a catalog service, which the backend
+        requires before the first deploy. In BPMN/DMN mode that belongs in the
+        properties panel; forms have no such panel, so it gets its own strip.
+
+        The service type is optional and scoping, not cosmetic: the backend keys
+        a form on (serviceId, serviceType) and allows exactly one published
+        version per pair, so a per-type form (a passport RENEWAL form) and a
+        service-wide one are different documents that must be deployed from
+        separate saves.
+      -->
+      <div class="form-meta" *ngIf="mode === 'form' && formDocument() as form">
+        <button
+          mat-stroked-button
+          color="primary"
+          class="json-toggle"
+          [class.json-toggle--active]="jsonVisible()"
+          [matTooltip]="
+            jsonVisible()
+              ? 'Hide the JSON Schema of the form definition'
+              : 'Show the JSON Schema of the form definition'
+          "
+          matTooltipPosition="above"
+          (click)="toggleJson()"
+        >
+          <mat-icon>data_object</mat-icon>
+          JSON
+        </button>
+
+        <mat-divider vertical></mat-divider>
+
+        <mat-form-field appearance="outline" subscriptSizing="dynamic">
+          <mat-label>Service id</mat-label>
+          <input
+            matInput
+            [ngModel]="form.serviceId ?? ''"
+            (ngModelChange)="onFormServiceChange($event)"
+            placeholder="public_service id"
+          />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic">
+          <mat-label>Service type</mat-label>
+          <input
+            matInput
+            [ngModel]="form.serviceType ?? ''"
+            (ngModelChange)="onFormServiceTypeChange($event)"
+            placeholder="e.g. RENEWAL (blank = all types)"
+          />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic">
+          <mat-label>Form key</mat-label>
+          <input
+            matInput
+            [ngModel]="form.formKey ?? ''"
+            (ngModelChange)="onFormKeyChange($event)"
+            placeholder="slug of the title"
+          />
+        </mat-form-field>
+        <span class="form-meta__hint">
+          Service id required before the first deploy; the form key is what a
+          user task's form binding names.
+        </span>
+
+        <span
+          class="form-meta__status"
+          *ngIf="form.status"
+          [class.form-meta__status--published]="form.status === 'PUBLISHED'"
+          [matTooltip]="
+            form.status === 'PUBLISHED'
+              ? 'Published - a package may reference this form'
+              : 'Draft - a package may not reference this form until it is published'
+          "
+        >
+          {{ form.status }}
+        </span>
+
+        <span class="spacer"></span>
+
+        <button
+          mat-icon-button
+          [matMenuTriggerFor]="serverFormsMenu"
+          (menuOpened)="refreshServerForms()"
+          matTooltip="Open a form stored on the server"
+        >
+          <mat-icon>cloud_download</mat-icon>
+        </button>
+        <mat-menu #serverFormsMenu="matMenu">
+          <button mat-menu-item (click)="refreshServerForms()">
+            <mat-icon>refresh</mat-icon>
+            Reload list
+          </button>
+          <button
+            mat-menu-item
+            *ngFor="let serverForm of serverForms()"
+            (click)="loadServerForm(serverForm.id)"
+          >
+            <mat-icon>description</mat-icon>
+            {{ serverForm.title || "Form " + serverForm.id }}
+            · v{{ serverForm.version }} · {{ serverForm.status }}
+          </button>
+          <p class="form-meta__empty" *ngIf="!serverForms().length">
+            No forms on the server yet.
+          </p>
+        </mat-menu>
+
+        <button mat-stroked-button color="accent" (click)="deployForm()">
+          Save draft
+        </button>
+        <button
+          mat-raised-button
+          color="accent"
+          [disabled]="!form.serverId || session.deploying()"
+          [matTooltip]="
+            form.serverId
+              ? 'Publish this version so a package can reference it'
+              : 'Save a draft first'
+          "
+          (click)="publishForm()"
+        >
+          Publish
+        </button>
+      </div>
+
+      <!--
+        BPMN & DMN bottom status bar: contains the bottom-left XML toggle icon button,
+        matching the Form definition JSON toggle placement.
+      -->
+      <div class="diagram-meta" *ngIf="mode === 'bpmn' || mode === 'dmn'">
+        <button
+          mat-stroked-button
+          color="primary"
+          class="xml-toggle"
+          [class.xml-toggle--active]="xmlVisible()"
+          [matTooltip]="
+            xmlVisible()
+              ? ('Hide ' + (mode === 'bpmn' ? 'BPMN 2.0' : 'DMN 1.3') + ' XML')
+              : ('Show ' + (mode === 'bpmn' ? 'BPMN 2.0' : 'DMN 1.3') + ' XML')
+          "
+          matTooltipPosition="above"
+          (click)="toggleXml()"
+        >
+          <mat-icon>code</mat-icon>
+          XML
+        </button>
+
+        <mat-divider vertical></mat-divider>
+
+        <span class="diagram-meta__hint">
+          {{ mode === 'bpmn' ? 'BPMN 2.0 process diagram' : 'DMN 1.3 decision requirements diagram' }}
+        </span>
       </div>
     </ng-container>
   `,
@@ -76,16 +608,198 @@ import { SimulationPanelComponent } from "./simulation-panel/simulation-panel.co
         display: flex;
         flex-direction: column;
         height: 100vh;
+        overflow: hidden;
       }
       .layout {
         flex: 1 1 auto;
         min-height: 0;
         display: grid;
+        grid-template-columns: 1fr;
+      }
+      .layout--with-panel {
         grid-template-columns: 1fr 340px;
       }
-      .canvas-pane {
+      /*
+        Form mode needs no layout of its own: form-js lays out Components, Form
+        Definition and Form Settings as one flex row that fills the canvas pane.
+        The Form Preview is not form-js's to place, so the canvas pane keeps the
+        default grid and the preview is docked over a gap opened inside it - see
+        .preview-dock.
+      */
+      .layout--form .canvas-pane {
+        flex: 1 1 auto;
+        /* Height of the caption band reserved above the form-js editor. Read by
+           the caption, the editor's top offset and the preview dock so the
+           three can never drift apart. */
+        --form-canvas-header-h: 40px;
+      }
+      /*
+        Reserve a band at the top of the editor for the "Form definition"
+        caption. The whole form-js editor is pushed down by the caption's height
+        (not just the canvas column) so no pane is left hanging into it; the
+        caption itself is inset to the canvas column's own width, so the extra
+        band simply reads as empty header space above the palette and settings
+        panes - which is how a section header over a canvas normally looks.
+
+        Only the Angular host is offset, never the form-js element inside it:
+        the two nest, so styling both would stack the margins and push the
+        editor twice as far down as the caption is tall. The height is reduced by
+        the same amount to make room rather than to overflow.
+      */
+      .layout--form .canvas-pane app-form-canvas {
+        margin-top: var(--form-canvas-header-h);
+        height: calc(100% - var(--form-canvas-header-h));
+      }
+      /*
+        Open the gap. form-js's row is [palette | canvas flex:1 | settings], so a
+        left margin on the settings pane starves the canvas by exactly the
+        preview's share and pushes the settings pane right, leaving the space
+        between them free. flex:1 on the canvas means it absorbs the loss and
+        form-js re-lays out the form on its own; nothing else in the row moves.
+        Needs ::ng-deep: the target lives inside the form-js editor's own DOM,
+        which our emulated encapsulation cannot reach.
+      */
+      .layout--form .canvas-pane ::ng-deep .fjs-properties-panel-container {
+        margin-left: var(--preview-slot-w, 34px);
+      }
+      /*
+        The preview assembly, taken out of flow and dropped into that gap:
+        anchored to the canvas pane's right edge, offset by the measured width of
+        the Form Settings pane so it sits immediately to its left. Widths are
+        driven by the custom properties bound on .canvas-pane; the fallbacks
+        match PREVIEW_TAB_WIDTH and form-js's --properties-panel-width so the
+        layout is correct even before the measurement lands.
+      */
+      .preview-dock {
+        position: absolute;
+        top: var(--form-canvas-header-h);
+        bottom: 0;
+        right: var(--settings-w, 300px);
+        width: var(--preview-slot-w, 34px);
+        display: flex;
+        flex-direction: row;
+        z-index: 3;
+        pointer-events: none;
+      }
+      .preview-dock > * {
+        pointer-events: auto;
+      }
+      /*
+        The "Form definition" caption, lined up with the drop area it names.
+        Absolutely positioned against the canvas pane and inset by the widths of
+        the panes it must not overlap: form-js's palette on the left (measured),
+        then the Form Settings pane plus the preview dock on the right. Because
+        it is inset by those same custom properties the preview slot and settings
+        pane are driven by, it tracks both when they open, close and resize.
+      */
+      .form-canvas-header {
+        position: absolute;
+        top: 0;
+        left: var(--palette-w, 270px);
+        right: calc(var(--settings-w, 300px) + var(--preview-slot-w, 34px));
+        z-index: 2;
+        height: var(--form-canvas-header-h);
+        display: flex;
+        align-items: center;
+        padding: 0 16px;
+        background: #fff;
+        border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+        font-size: 13px;
+        font-weight: 600;
+        color: #333;
+        /* Never intercept a drag meant for the canvas beneath it. */
+        pointer-events: none;
+        user-select: none;
+      }
+      .preview-pane {
+        position: relative;
+        display: flex;
+        flex: 1 1 auto;
         min-width: 0;
+        min-height: 0;
+        background: #fff;
+      }
+      /*
+        The vertical strip between the Form Definition and the preview. The label
+        is set top-to-bottom with the glyphs rotated 90 degrees - the same
+        treatment the Operate side lanes use - and the strip is both the click
+        target that opens or closes the preview and the grab target that resizes
+        it.
+      */
+      .preview-tab {
+        flex: 0 0 34px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 0;
+        border-right: 1px solid rgba(0, 0, 0, 0.12);
+        background: #fafafa;
+        cursor: col-resize;
+        touch-action: none;
+        user-select: none;
+      }
+      .preview-tab:hover {
+        background: rgba(63, 81, 181, 0.08);
+      }
+      .preview-tab__label {
+        writing-mode: vertical-rl;
+        text-orientation: mixed;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: rgba(0, 0, 0, 0.55);
+        white-space: nowrap;
+      }
+      .json-pane {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        flex: 0 0 auto;
+        min-height: 0;
+        border-top: 1px solid rgba(0, 0, 0, 0.12);
+      }
+      .json-pane app-form-json-panel {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+      }
+      /*
+        The JSON splitter is a 6px grab strip centred on the pane edge rather
+        than eating into it, so the panel keeps exactly the height it is told.
+        (The vertical grab strip is gone: the Form Preview tab is that handle.)
+      */
+      .splitter {
+        position: absolute;
+        z-index: 2;
+        background: transparent;
+        touch-action: none;
+      }
+      .splitter:hover {
+        background: rgba(63, 81, 181, 0.35);
+      }
+      .splitter--horizontal {
+        left: 0;
+        right: 0;
+        top: -3px;
+        height: 6px;
+        cursor: row-resize;
+      }
+      .canvas-pane {
+        position: relative;
+        min-width: 0;
+        min-height: 0;
         background: #f0f1f5;
+        overflow: hidden;
+      }
+      .canvas-loading {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        height: 100%;
+        color: rgba(0, 0, 0, 0.55);
+        font-size: 13px;
       }
       .side-pane {
         border-left: 1px solid rgba(0, 0, 0, 0.1);
@@ -97,38 +811,843 @@ import { SimulationPanelComponent } from "./simulation-panel/simulation-panel.co
       ::ng-deep .side-pane .mat-mdc-tab-body-wrapper {
         flex: 1 1 auto;
       }
+      .form-meta {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex: 0 0 auto;
+        padding: 6px 12px;
+        border-top: 1px solid rgba(0, 0, 0, 0.1);
+        background: #fafafa;
+      }
+      .form-meta mat-form-field {
+        width: 260px;
+      }
+      .form-meta__hint {
+        font-size: 11px;
+        color: rgba(0, 0, 0, 0.5);
+      }
+      .form-meta__status {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        padding: 3px 8px;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.08);
+        color: rgba(0, 0, 0, 0.6);
+        white-space: nowrap;
+      }
+      .form-meta__status--published {
+        background: #e6f4ea;
+        color: #1e6b34;
+      }
+      .form-meta__empty {
+        font-size: 12px;
+        color: rgba(0, 0, 0, 0.5);
+        margin: 0;
+        padding: 10px 16px;
+      }
+      .json-toggle {
+        font-size: 12px;
+        flex: 0 0 auto;
+      }
+      .json-toggle ::ng-deep .mdc-button__label {
+        gap: 6px;
+      }
+      .json-toggle--active {
+        background: rgba(63, 81, 181, 0.12);
+      }
+      .diagram-meta {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex: 0 0 auto;
+        padding: 6px 12px;
+        border-top: 1px solid rgba(0, 0, 0, 0.1);
+        background: #fafafa;
+      }
+      .diagram-meta__hint {
+        font-size: 11px;
+        color: rgba(0, 0, 0, 0.5);
+      }
+      .xml-toggle {
+        font-size: 12px;
+        flex: 0 0 auto;
+      }
+      .xml-toggle ::ng-deep .mdc-button__label {
+        gap: 6px;
+      }
+      .xml-toggle--active {
+        background: rgba(63, 81, 181, 0.12);
+      }
+      .xml-pane {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        flex: 0 0 auto;
+        min-height: 0;
+        border-top: 1px solid rgba(0, 0, 0, 0.12);
+      }
+      .xml-pane app-xml-panel {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .spacer {
+        flex: 1;
+      }
     `,
   ],
 })
-export class BpmnModelerPageComponent implements OnInit {
-  @ViewChild("fileInput") fileInputRef?: ElementRef<HTMLInputElement>;
+export class BpmnModelerPageComponent implements OnInit, OnDestroy {
+  private readonly shell = inject(AppShellService);
+  private readonly snackBar = inject(MatSnackBar);
+  private readonly dialog = inject(MatDialog);
+  private readonly customWorkflow = inject(CustomWorkflowService);
+  private readonly files = inject(WorkflowFileService);
+  private readonly zone = inject(NgZone);
 
-  definition: WorkflowDefinition | null = null;
-  modeler: any;
+  readonly session = inject(WorkflowSessionService);
+  readonly validation = inject(BpmnValidationService);
+
+  readonly bpmnDocument = this.session.bpmnDocument;
+  readonly dmnDocument = this.session.dmnDocument;
+  readonly formDocument = this.session.formDocument;
+
+  readonly panelVisible = signal(true);
+  readonly tabIndex = signal(0);
+
+  /**
+   * Findings from the backend's package validator - the cross-document checks
+   * the diagram-local BPMN validation cannot make (DMN input bindings, form
+   * field reachability, formKey resolvability). They only arrive from a
+   * "Deploy Process Model" run, so they live beside `validation.issues()`
+   * rather than inside it, and are cleared on the next attempt.
+   */
+  readonly packageIssues = signal<ValidationIssue[]>([]);
+
+  /** Everything the Problems tab lists: local diagnostics first, package findings after. */
+  readonly allIssues = computed(() => [
+    ...this.validation.issues(),
+    ...this.packageIssues(),
+  ]);
+
+  /**
+   * Whether the Form Preview is docked between the Form Definition and the
+   * Form Settings, and whether the JSON Schema is docked above the bottom bar.
+   * Both default to the Camunda Modeler arrangement - preview open, JSON
+   * collapsed - and both only render in form mode.
+   *
+   * <p>Each renders through structural control flow (`@if`), not a `@defer`
+   * `when` trigger: a defer block that has loaded is never unloaded, so a
+   * one-way trigger would make both panes impossible to close.</p>
+   */
+  readonly previewVisible = signal(true);
+  readonly jsonVisible = signal(false);
+  readonly xmlVisible = signal(false);
+  readonly xmlHeight = signal(JSON_DEFAULT_HEIGHT);
+  readonly xmlContent = signal("");
+
+  /**
+   * The identity of the open form document.
+   *
+   * The mode-tracking effect has to react to *which* document is open, not just
+   * to the mode: opening a form from the server replaces the document without
+   * leaving form mode, and the editor would otherwise keep rendering the
+   * previous one. Tracking the id through a computed is what makes that safe -
+   * the form document signal is replaced on every keystroke (the editor writes
+   * back through it), and tracking it directly would push each keystroke
+   * straight back into the editor input and wipe the field being typed in.
+   */
+  private readonly formDocumentId = computed(() => this.session.formDocument()?.id ?? null);
+
+  /** The form definitions stored on the server, for the "open from server" menu. */
+  readonly serverForms = signal<DeployedForm[]>([]);
+
+  /** Width/height of the two docked panels, dragged by their splitters. */
+  readonly previewWidth = signal(PREVIEW_DEFAULT_WIDTH);
+  readonly jsonHeight = signal(JSON_DEFAULT_HEIGHT);
+
+  /**
+   * Width of the Form Preview itself: zero while it is closed, so the CSS
+   * collapses it without needing a second class on the pane.
+   */
+  readonly previewPaneWidth = computed(() =>
+    this.previewVisible() ? this.previewWidth() : 0,
+  );
+
+  /**
+   * How much of the editor row the preview assembly takes - the vertical tab
+   * plus, when open, the preview. This is the left margin added to form-js's
+   * Form Settings pane, and it is what opens the gap the dock sits in.
+   */
+  readonly previewSlotWidth = computed(
+    () => PREVIEW_TAB_WIDTH + this.previewPaneWidth(),
+  );
+
+  /**
+   * Measured width of form-js's Form Settings pane, so the dock can be anchored
+   * to its left edge. form-js does not expose this as an inheritable custom
+   * property (it declares `--properties-panel-width` on the inner panel only),
+   * and the pane is not user-resizable, so measuring it once per editor is
+   * enough - the CSS fallback covers the frames before the measurement lands.
+   */
+  readonly settingsWidth = signal(FORM_SETTINGS_FALLBACK_WIDTH);
+
+  /**
+   * Measured width of form-js's Components palette. Used only to indent the
+   * "Form definition" caption so it starts at the canvas's left edge rather than
+   * the editor's. form-js declares `--palette-width` on the palette container
+   * itself, which is not inherited by our sibling, so it is read from the live
+   * element the same way the settings width is.
+   */
+  readonly paletteWidth = signal(FORM_PALETTE_FALLBACK_WIDTH);
+
+  /**
+   * The document handed to the form editor. Deliberately *not* the live
+   * `session.formDocument().schema`: the editor owns the document while it is
+   * mounted, and feeding `saveSchema()` output back would re-import on every
+   * keystroke. It is only reassigned when a different form document is opened.
+   */
+  readonly formInput = signal<FormJsSchema>({ type: "default", keyed: true, components: [] });
+
+  readonly bpmnXml = computed(() => this.bpmnDocument()?.xml ?? "");
+  readonly dmnXml = computed(() => this.dmnDocument()?.xml ?? "");
+
+  readonly displayName = computed(() => {
+    const mode = this.session.mode();
+    if (mode === "dmn") return this.dmnDocument()?.name ?? "";
+    if (mode === "form") return this.formDocument()?.name ?? "";
+    return this.bpmnDocument()?.name ?? "";
+  });
+
+  readonly displayVersion = computed(() => {
+    const mode = this.session.mode();
+    if (mode === "dmn") return this.dmnDocument()?.version ?? 1;
+    if (mode === "form") return this.formDocument()?.version ?? 1;
+    return this.bpmnDocument()?.version ?? 1;
+  });
+
+  readonly displayDeployed = computed(() => {
+    const mode = this.session.mode();
+    if (mode === "dmn") return this.dmnDocument()?.deployed ?? false;
+    if (mode === "form") return this.formDocument()?.deployed ?? false;
+    return this.bpmnDocument()?.deployed ?? false;
+  });
+
+  /** Deploy is only gated on validation for BPMN; forms validate on the server. */
+  readonly deployBlocked = computed(
+    () => this.session.mode() === "bpmn" && this.validation.deployBlocked(),
+  );
+
+  /** form-js draws its own properties panel, so ours must stay out of the way. */
+  readonly sidePaneVisible = computed(
+    () => this.panelVisible() && this.session.mode() === "bpmn",
+  );
+
+  /**
+   * The live form-js document, for the read-only consumers of it: the preview
+   * and the JSON Schema panel.
+   *
+   * <p>Unlike {@link formInput}, tracking the session here is safe - neither
+   * consumer writes the schema back, so this cannot loop. The preview
+   * fingerprints what it receives and re-imports only on a real change, and the
+   * JSON panel just re-prints the string.</p>
+   */
+  readonly formSchema = computed<FormJsSchema | null>(
+    () => this.formDocument()?.schema ?? null,
+  );
+
+  /** True while the form holds no data-bearing fields worth previewing. */
+  readonly formIsEmpty = computed(() => fieldKeys(this.jsonSchema()).length === 0);
+
+  /** The deployable JSON Schema of the open form. */
+  readonly jsonSchema = computed(() => toJsonSchema(this.formSchema() ?? { components: [] }));
+
+  modeler: any = null;
+  dmnModeler: any = null;
+  formEditor: any = null;
   selectedElement: any = null;
 
-  constructor(
-    private readonly route: ActivatedRoute,
-    private readonly router: Router,
-    private readonly engine: WorkflowEngineService,
-    private readonly snackBar: MatSnackBar,
-  ) {}
+  /**
+   * The kind whose editor was on screen, so the transition effect knows which
+   * document is being left behind.
+   */
+  private lastMode: WorkflowFileKind | null = null;
+
+  /** The last form document handed to the editor, so a re-open is recognised. */
+  private lastFormId: string | null = null;
+
+  /**
+   * The most recent serialised content per kind.
+   *
+   * <p>An editor can only serialise itself while it exists, and switching editors
+   * destroys it. Saving every dirty document therefore needs each document's
+   * content captured at the moment it was last on screen — which is also the
+   * latest state the user edited to. A form needs no capture: its schema already
+   * lives in the session, updated on every keystroke.</p>
+   */
+  private readonly serialized = new Map<WorkflowFileKind, string>();
+
+  /**
+   * The editor row and the whole screen, used as the measuring boxes the two
+   * splitters drag against: the preview may not eat more than half the row, the
+   * JSON panel may not eat more than `JSON_MAX_SHARE` of the screen.
+   */
+  @ViewChild("layout") layoutEl?: ElementRef<HTMLElement>;
+  @ViewChild("canvasPane") canvasPane?: ElementRef<HTMLElement>;
+  private readonly host = inject(ElementRef) as ElementRef<HTMLElement>;
+
+  /**
+   * Set by the drag helper when the pointer actually moved, so the click that
+   * follows a resize is not also read as a toggle.
+   */
+  private previewDragMoved = false;
+
+  private readonly commands: ModelerMenuCommands = {
+    newBpmnFile: () => this.newFile(),
+    newDmnFile: () => this.newDmnFile(),
+    newFormFile: () => this.newFormFile(),
+    openFile: (filterId) => this.openFile(filterId),
+    openRecent: (recent) => this.openRecent(recent),
+    openExample: () => this.openExample(),
+    openDmnExample: () => this.openDmnExample(),
+    save: () => this.save(),
+    saveAs: () => this.saveAs(),
+    saveAll: () => this.saveAll(),
+    exportXml: () => this.exportXml(),
+    exportSvg: () => this.exportSvg(),
+    exportDmnXml: () => this.exportDmnXml(),
+    exportDmnSvg: () => this.exportDmnSvg(),
+    deploy: () => this.deploy(),
+    deployProcessModel: () => this.deployProcessModel(),
+      deployForm: () => this.deployForm(),
+      publishForm: () => this.publishForm(),
+      deployDmn: () => void this.deployDmn(),
+      checkCallableDecisions: () => this.checkCallableDecisions(),
+    undo: () => this.undo(),
+    redo: () => this.redo(),
+    zoom: (direction) => this.zoom(direction),
+    zoomReset: () => this.zoomReset(),
+    togglePanel: () => this.panelVisible.set(!this.panelVisible()),
+    toggleFormPreview: () => this.togglePreview(),
+    toggleFormJson: () => this.toggleJson(),
+    toggleXml: () => void this.toggleXml(),
+    openRunTab: () => this.tabIndex.set(1),
+    closeDocument: () => this.closeDocument(),
+  };
+
+  constructor() {
+    // Only `mode` is tracked deliberately. The form document changes on every
+    // keystroke (`onFormSchemaChanged` writes it back to the session), so
+    // tracking it here would push each saved schema straight back into the
+    // editor input and re-import mid-edit. Reading it untracked means this
+    // only runs when the *mode* changes, which is the transition we care
+    // about: hand the newly opened document to a freshly created editor.
+    //
+    // Leaving a kind is also the last moment its editor can still serialise
+    // itself, so the outgoing document's content is captured here — Save All
+    // needs it to write a document that is no longer on screen.
+    //
+    // `allowSignalWrites` is required, not decorative: handing the document to
+    // the editor means writing `formInput`, and Angular 17 rejects a signal
+    // write inside an effect by default (NG0600). Without it the effect threw
+    // on the first form and never ran again, so switching to another form
+    // while already in form mode silently left the previous document loaded.
+    effect(
+      () => {
+        const mode = this.session.mode();
+        // Tracked through the computed, so this fires on a new *document* as
+        // well as a new mode - see formDocumentId.
+        const formId = mode === "form" ? this.formDocumentId() : null;
+
+        if (this.lastMode !== null && this.lastMode !== mode) {
+          void this.captureContent(this.lastMode);
+        }
+        this.lastMode = mode;
+
+        if (mode === "form") {
+          this.xmlVisible.set(false);
+          const form = untracked(() => this.session.formDocument());
+          if (form && (this.lastFormId === null || this.lastFormId !== formId)) {
+            this.formInput.set(form.schema);
+          }
+          this.lastFormId = formId;
+          // The "open from server" menu is populated when form mode is entered,
+          // so the strip does not fire a request per render.
+          this.refreshServerForms();
+          return;
+        }
+        this.jsonVisible.set(false);
+        if (mode === null) {
+          this.xmlVisible.set(false);
+        }
+        this.lastFormId = null;
+
+        this.formEditor = null;
+        this.modeler = null;
+        this.dmnModeler = null;
+      },
+      { allowSignalWrites: true },
+    );
+  }
 
   ngOnInit(): void {
-    const id = this.route.snapshot.paramMap.get("id");
-    const def = id ? this.engine.getById(id) : undefined;
-    if (!def) {
-      this.snackBar.open("That process definition no longer exists.", "Dismiss", { duration: 3000 });
-      this.router.navigate(["/"]);
+    this.shell.registerCommands(this.commands);
+  }
+
+  ngOnDestroy(): void {
+    this.shell.unregisterCommands();
+    this.formEditor?.destroy?.();
+    this.formEditor = null;
+  }
+
+  // ---------------------------------------------------------------- documents
+
+  /** File > New File > BPMN Diagram. */
+  newFile(): void {
+    this.session.newDocument();
+  }
+
+  /** File > New File > DMN Diagram. */
+  newDmnFile(): void {
+    this.session.newDmnDocument();
+  }
+
+  /** File > New File > Form. */
+  newFormFile(): void {
+    const doc = this.session.newFormDocument();
+    // Set before the deferred block can instantiate the editor.
+    this.formInput.set(doc.schema);
+  }
+
+  openExample(): void {
+    this.session.adoptExample();
+  }
+
+  openDmnExample(): void {
+    this.session.adoptExampleDmn();
+  }
+
+  closeDocument(): void {
+    if (this.session.dirty() && !window.confirm("Discard unsaved changes?")) return;
+    this.session.clear();
+    this.panelVisible.set(true);
+    this.tabIndex.set(0);
+    this.resetFormViews();
+    this.resetDiagramViews();
+  }
+
+  rename(name: string): void {
+    this.session.rename(name);
+  }
+
+  // -------------------------------------------------------------------- files
+
+  /**
+   * File > Open File…. One entry point for all three kinds: the dialog decides
+   * what can be picked, the service decides what was picked, and the session
+   * routes it to the editor that owns the kind. A file whose extension is not
+   * one this modeler edits is reported and nothing is opened.
+   */
+  async openFile(filterId?: string): Promise<void> {
+    try {
+      const result = await this.files.open(filterId);
+      if (result.status === "cancelled") return;
+      if (result.status === "unsupported") {
+        this.notify(unsupportedFileMessage(result.fileName));
+        return;
+      }
+      this.adopt(result.file);
+      await this.shell.refreshRecents();
+    } catch (err) {
+      this.notify(`Could not open the file: ${describeError(err)}`);
+    }
+  }
+
+  /** File > Open Recent > <name>. The recent carries its own kind. */
+  async openRecent(recent: RecentFile): Promise<void> {
+    try {
+      if (!(await this.files.ensurePermission(recent.handle, "read"))) {
+        this.notify(`No permission to read "${recent.fileName}".`);
+        return;
+      }
+      const content = await this.files.readHandle(recent.handle);
+      this.adopt({ fileName: recent.fileName, content, kind: recent.kind, handle: recent.handle });
+    } catch (err) {
+      // The file may have been moved or deleted since it was listed; recents
+      // prunes those on read, so drop this one too rather than leaving it to
+      // fail again next time.
+      await this.files.removeRecent(recent.id);
+      await this.shell.refreshRecents();
+      this.notify(`Could not open "${recent.fileName}": ${describeError(err)}`);
+    }
+  }
+
+  /**
+   * Hands an opened file to the session and applies the per-kind follow-up the
+   * editors need. The form-js editor is created by a deferred block that reads
+   * `formInput`, so a form's schema has to be handed over before the block can
+   * instantiate it.
+   */
+  private adopt(file: OpenedFile): void {
+    switch (file.kind) {
+      case "dmn":
+        this.session.adoptDmnFile(file);
+        return;
+      case "form":
+        this.formInput.set(this.session.adoptFormFile(file).schema);
+        return;
+      default:
+        this.session.adoptBpmnFile(file);
+    }
+  }
+
+  /** File > Save File. */
+  async save(): Promise<void> {
+    const content = await this.currentContent();
+    if (content === null) return;
+    try {
+      const saved = await this.session.save(content);
+      if (saved) this.notify(`Saved ${saved.fileName}.`);
+    } catch (err) {
+      this.notify(`Could not save: ${describeError(err)}`);
+    }
+  }
+
+  /** File > Save File As… */
+  async saveAs(): Promise<void> {
+    const content = await this.currentContent();
+    if (content === null) return;
+    try {
+      const saved = await this.session.saveAs(content);
+      if (saved) this.notify(`Saved ${saved.fileName}.`);
+    } catch (err) {
+      this.notify(`Could not save: ${describeError(err)}`);
+    }
+  }
+
+  /**
+   * File > Save All Files.
+   *
+   * <p>Writes every open document that has unsaved edits and leaves the editor
+   * and the active tab exactly where they were. The on-screen document is
+   * serialised live; any other dirty document is written from the content its
+   * editor produced when it was last on screen, which is the state the user left
+   * it in. A document that never got that far — an unsupported new one — is
+   * reported rather than written from stale XML.</p>
+   */
+  async saveAll(): Promise<void> {
+    const dirty = this.session.dirtyKinds();
+    if (dirty.length === 0) {
+      this.notify("Nothing to save — no documents have unsaved changes.");
       return;
     }
-    this.definition = def;
+
+    const active = this.session.mode();
+    const contents: Partial<Record<WorkflowFileKind, string>> = {};
+    const unwritable: WorkflowFileKind[] = [];
+
+    for (const kind of dirty) {
+      const content =
+        kind === active ? await this.currentContent() : await this.captureContent(kind);
+      if (content !== null) contents[kind] = content;
+      else unwritable.push(kind);
+    }
+
+    if (Object.keys(contents).length === 0) {
+      this.notify("Nothing could be written — switch to each document and save it.");
+      return;
+    }
+
+    try {
+      const written = await this.session.saveAll(contents);
+      const notes: string[] = [
+        written.length > 0
+          ? `Saved ${written.join(", ")}.`
+          : "Save cancelled — nothing was written.",
+      ];
+      if (unwritable.length > 0) {
+        notes.push(
+          `Not written: ${unwritable.map((kind) => KIND_LABELS[kind]).join(", ")}.`,
+        );
+      }
+      this.notify(notes.join(" "));
+    } catch (err) {
+      this.notify(`Could not save all: ${describeError(err)}`);
+    }
   }
+
+  // ------------------------------------------------------------------ exports
+
+  async exportXml(): Promise<void> {
+    if (this.session.mode() !== "bpmn") return this.notify("Only BPMN diagrams export XML.");
+    const xml = await this.currentContent();
+    if (xml === null) return;
+    this.files.download(`${this.bpmnDocument()?.processId ?? "diagram"}.bpmn`, xml, "application/xml");
+  }
+
+  async exportSvg(): Promise<void> {
+    if (this.session.mode() !== "bpmn") return this.notify("Only BPMN diagrams export SVG.");
+    try {
+      const { svg } = await this.modeler.saveSVG();
+      this.files.downloadSvg(`${this.bpmnDocument()?.processId ?? "diagram"}.svg`, svg);
+    } catch (err) {
+      this.notify(`Could not export: ${describeError(err)}`);
+    }
+  }
+
+  async exportDmnXml(): Promise<void> {
+    if (this.session.mode() !== "dmn") return this.notify("Only decision tables export XML.");
+    const xml = await this.currentContent();
+    if (xml === null) return;
+    this.files.download(`${this.dmnDocument()?.decisionTableId ?? "decision"}.dmn`, xml);
+  }
+
+  async exportDmnSvg(): Promise<void> {
+    if (this.session.mode() !== "dmn") return this.notify("Only decision tables export SVG.");
+    // saveSVG is a Manager API too - see serialize() for why.
+    if (!this.dmnModeler) return this.notify("The decision table editor is not ready yet.");
+    try {
+      const { svg } = await this.dmnModeler.saveSVG();
+      this.files.downloadSvg(`${this.dmnDocument()?.decisionTableId ?? "decision"}.svg`, svg);
+    } catch (err) {
+      this.notify(`Could not export: ${describeError(err)}`);
+    }
+  }
+
+  // ------------------------------------------------------------------ deploys
+
+  async deploy(): Promise<void> {
+    if (this.session.mode() === "form") return this.deployForm();
+    if (this.session.mode() === "dmn") return this.deployDmn();
+    const xml = await this.currentContent();
+    if (xml === null) return;
+    if (this.validation.deployBlocked()) {
+      return this.notify("Fix the errors in the Problems tab before deploying.");
+    }
+    this.session
+      .deploy(xml)
+      .subscribe({
+        next: (def) => this.notify(`Deployed as v${def.version}.`),
+        error: (err: unknown) => this.notify(`Deployment failed: ${describeError(err)}`),
+      });
+  }
+
+  /**
+   * One click ships the whole Process Model: create the package from the open
+   * BPMN, the DMN it calls and (when one is open) the form, run the backend's
+   * cross-document validation, and publish when no errors remain.
+   *
+   * <p>Validation errors are not a failed request here - they resolve and land
+   * in the Problems tab with click-to-select on the element they are about,
+   * which is the flow the tab exists for.</p>
+   */
+  async deployProcessModel(): Promise<void> {
+    if (this.session.mode() !== "bpmn") {
+      return this.notify("Open the BPMN diagram first - the process model deploys from the diagram.");
+    }
+    const bpmn = this.session.bpmnDocument();
+    if (!bpmn) return this.notify("No BPMN document is open.");
+    const bpmnXml = await this.currentContent();
+    if (bpmnXml === null) return;
+
+    if (this.validation.deployBlocked()) {
+      this.showProblems();
+      return this.notify("Fix the errors in the Problems tab before deploying.");
+    }
+
+    const dmn = this.session.dmnDocument();
+    if (!dmn) {
+      return this.notify(
+        "Open the decision table this process calls (File > New File > DMN Diagram) - a package needs at least one DMN graph.",
+      );
+    }
+    // Freshest DMN XML: the cache captured when the DMN editor was last on
+    // screen (it may hold unsaved edits) wins over the stored document.
+    const dmnXml = this.serialized.get("dmn") ?? dmn.xml;
+    if (!dmnXml.trim()) {
+      return this.notify("The decision table is empty - open it and add a decision first.");
+    }
+
+    const form = this.session.formDocument();
+    if (form && !form.serviceId) {
+      return this.notify("Select the service this form belongs to before deploying the process model.");
+    }
+
+    this.packageIssues.set([]);
+    this.session.deployProcessModel(bpmnXml, dmnXml).subscribe({
+      next: (result) => {
+        this.packageIssues.set(this.toIssues(result.report));
+        if (result.published) {
+          const parts = form ? "BPMN + DMN + Form" : "BPMN + DMN";
+          this.notify(
+            `Process model published: ${result.created.packageKey} v${result.published.version} (${parts}).`,
+          );
+          this.promptServiceBinding(result.created);
+        } else {
+          this.showProblems();
+          this.notify(
+            `${result.report.errors.length} error(s) block publishing - see the Problems tab.`,
+          );
+        }
+      },
+      error: (err: unknown) =>
+        this.notify(`Process model deploy failed: ${describePackageError(err)}`),
+    });
+  }
+
+  /** Reveals the Problems tab - the destination every deploy failure points at. */
+  private showProblems(): void {
+    this.panelVisible.set(true);
+    this.tabIndex.set(2);
+  }
+
+  /**
+   * The optional D5/P4c step after a publish: offer to point a catalog service
+   * at the package, which is what makes it reachable from the citizen flow.
+   *
+   * <p>Every outcome other than "user picked a service and the bind succeeded"
+   * is a no-op — an unreachable catalog or an empty service list skips the
+   * prompt entirely (binding can be repeated later), Skip and Escape just
+   * dismiss, and a failed bind only reports. The published state is never
+   * touched either way.</p>
+   */
+  private promptServiceBinding(pkg: ProcessModelPackage): void {
+    this.customWorkflow.listCatalogServices().subscribe({
+      next: (services) => {
+        if (!services.length) {
+          return;
+        }
+        this.dialog
+          .open(BindServiceDialogComponent, {
+            data: { packageKey: pkg.packageKey, packageVersion: pkg.version, services },
+            width: "460px",
+          })
+          .afterClosed()
+          .subscribe((serviceId: string | null) => {
+            if (!serviceId) {
+              return;
+            }
+            this.customWorkflow.bindServiceToPackage(pkg.id, serviceId).subscribe({
+              next: () =>
+                this.notify(
+                  `Bound to the service — new applications now run ${pkg.packageKey} v${pkg.version}.`,
+                ),
+              error: (err: unknown) => this.notify(`Binding failed: ${describeError(err)}`),
+            });
+          });
+      },
+      // Catalog unreadable (backend down, auth hiccup): the publish already
+      // stands, so the prompt is simply not shown rather than shown broken.
+      error: () => undefined,
+    });
+  }
+
+  /**
+   * Backend findings become Problems-tab issues. A `subject` that names a
+   * diagram element (a BPMN element id) gets click-to-select; anything else -
+   * a decision id, a formKey, a service id - stays a plain line with the
+   * subject prefixed, so the target is still identifiable.
+   */
+  private toIssues(report: PackageValidationReport): ValidationIssue[] {
+    const registry = this.modeler?.get("elementRegistry");
+    const toIssue = (finding: PackageFinding, severity: "error" | "warning"): ValidationIssue => {
+      const message = `${finding.code}: ${finding.message}`;
+      const element = finding.subject ? registry?.get(finding.subject) : undefined;
+      if (element) {
+        return { severity, elementId: finding.subject, elementName: element.name, message };
+      }
+      return {
+        severity,
+        message: finding.subject ? `[${finding.subject}] ${message}` : message,
+      };
+    };
+    return [
+      ...report.errors.map((finding) => toIssue(finding, "error")),
+      ...report.warnings.map((finding) => toIssue(finding, "warning")),
+    ];
+  }
+
+  /**
+   * Deploys the open decision table. The server parses the document on the way
+   * in, so a malformed or unsupported table fails here as a 400 rather than
+   * becoming an incident on a live token later.
+   */
+  async deployDmn(): Promise<void> {
+    if (this.session.mode() !== "dmn") {
+      return this.notify("Open a DMN decision table first.");
+    }
+    const xml = await this.currentContent();
+    if (xml === null) return;
+    this.session.deployDmn(xml).subscribe({
+      next: (def) => {
+        const ids = def.decisionIds?.length ? ` Decisions: ${def.decisionIds.join(", ")}.` : "";
+        this.notify(`Decision table deployed as ${def.dmnKey ?? "graph"} v${def.version}.${ids}`);
+      },
+      error: (err: unknown) => this.notify(`Deployment failed: ${describeError(err)}`),
+    });
+  }
+
+  publishDmn(): void {
+    if (this.session.mode() !== "dmn") {
+      return this.notify("Open a DMN decision table first.");
+    }
+    this.session.publishDmn().subscribe({
+      next: (def) => this.notify(`Decision table active as ${def.dmnKey ?? "graph"} v${def.version}.`),
+      error: (err: unknown) => this.notify(`Could not publish the decision table: ${describeError(err)}`),
+    });
+  }
+
+  /**
+   * Which decision ids the engine can currently resolve. Used to tell "this
+   * task calls a decision nobody has deployed" apart from "this task is
+   * misconfigured", which look identical from inside the properties panel.
+   */
+  checkCallableDecisions(): void {
+    this.session
+      .listCallableDecisions()
+      .subscribe({
+        next: (result) =>
+          this.notify(
+            result.decisionIds.length
+              ? `Callable decisions: ${result.decisionIds.join(", ")}.`
+              : "No decision tables are deployed yet - a business rule task will raise an incident.",
+          ),
+        error: (err: unknown) => this.notify(`Could not read deployed decisions: ${describeError(err)}`),
+      });
+  }
+
+  deployForm(): void {
+    if (this.session.mode() !== "form") {
+      return this.notify("Open a form first.");
+    }
+    this.session.deployForm().subscribe({
+      next: (form) => this.notify(`Form saved as draft v${form.version}.`),
+      error: (err: unknown) => this.notify(`Could not save the form: ${describeError(err)}`),
+    });
+  }
+
+  publishForm(): void {
+    if (this.session.mode() !== "form") {
+      return this.notify("Open a form first.");
+    }
+    this.session.publishForm().subscribe({
+      next: (form) => this.notify(`Form published as v${form.version}.`),
+      error: (err: unknown) => this.notify(`Could not publish the form: ${describeError(err)}`),
+    });
+  }
+
+  // -------------------------------------------------------------- canvas wiring
 
   onModelerReady(modeler: any): void {
     this.modeler = modeler;
-    const rootElement = modeler.get("canvas").getRootElement();
-    this.selectedElement = rootElement;
+    this.validation.attach(modeler.get("elementRegistry"));
+    this.selectedElement = modeler.get("canvas").getRootElement();
+    if (this.xmlVisible()) {
+      void this.refreshXml();
+    }
   }
 
   onSelectionChanged(selection: any[]): void {
@@ -140,116 +1659,417 @@ export class BpmnModelerPageComponent implements OnInit {
   }
 
   onDiagramChanged(): void {
-    // Diagram edited — nothing persisted automatically; user saves explicitly
-    // via "Save Draft" / "Deploy", mirroring Camunda Modeler's workflow.
+    this.validation.revalidate();
+    this.session.markDirty();
+    if (this.xmlVisible()) {
+      void this.refreshXml();
+    }
+  }
+
+  onDmnReady(modeler: any): void {
+    this.dmnModeler = modeler;
+    if (this.xmlVisible()) {
+      void this.refreshXml();
+    }
+  }
+
+  onDmnSelectionChanged(_selection?: any[]): void {
+    // dmn-js renders its own properties panel; nothing to mirror.
+  }
+
+  onDmnChanged(): void {
+    this.session.markDmnDirty();
+    if (this.xmlVisible()) {
+      void this.refreshXml();
+    }
+  }
+
+  onFormEditorReady(editor: any): void {
+    this.formEditor = editor;
+    // The Form Settings pane and Components palette exist only now, and both
+    // the preview dock and the "Form definition" caption are anchored to them,
+    // so measure once the deferred block has laid out.
+    requestAnimationFrame(() => this.measureFormJsPanes());
+  }
+
+  /**
+   * Read form-js's pane widths into signals the CSS can use: the Form Settings
+   * pane (so the preview dock and the caption can be anchored to its left edge)
+   * and the Components palette (so the caption can skip it).
+   *
+   * <p>getBoundingClientRect().width is used rather than offsetWidth because it
+   * is unaffected by the margin-left the preview slot adds to the settings pane -
+   * measuring the border box keeps this stable while the preview is dragged.
+   * Falls back to form-js's own defaults if a pane is not in the DOM yet.</p>
+   */
+  private measureFormJsPanes(): void {
+    const host = this.canvasPane?.nativeElement;
+    if (!host) return;
+    const settings = host.querySelector(".fjs-properties-panel-container");
+    const palette = host.querySelector(".fjs-palette-container");
+    if (settings) {
+      const width = Math.round(settings.getBoundingClientRect().width);
+      if (width > 0) this.settingsWidth.set(width);
+    }
+    if (palette) {
+      const width = Math.round(palette.getBoundingClientRect().width);
+      if (width > 0) this.paletteWidth.set(width);
+    }
+  }
+
+  onFormSchemaChanged(): void {
+    const schema = this.formEditor?.saveSchema?.();
+    if (schema) this.session.updateFormSchema(schema as FormJsSchema);
+  }
+
+  onFormServiceChange(serviceId: string): void {
+    this.session.setFormService(serviceId.trim());
+  }
+
+  onFormServiceTypeChange(serviceType: string): void {
+    this.session.setFormServiceType(serviceType.trim());
+  }
+
+  onFormKeyChange(formKey: string): void {
+    this.session.setFormKey(formKey);
+  }
+
+  // ------------------------------------------------------ forms stored on the server
+
+  /**
+   * Loads the list of stored forms for the "open from server" menu. Populated
+   * when form mode is entered rather than on every open of the menu, so the
+   * strip does not fire a request per render.
+   */
+  refreshServerForms(): void {
+    this.session
+      .listForms()
+      .pipe(
+        map((forms) =>
+          [...forms].sort((a, b) => {
+            if (a.status !== b.status) return a.status === "PUBLISHED" ? -1 : 1;
+            return (b.version ?? 0) - (a.version ?? 0);
+          }),
+        ),
+      )
+      .subscribe({
+        next: (forms) => this.serverForms.set(forms),
+        error: (err: unknown) => this.notify(`Could not load forms: ${describeError(err)}`),
+      });
+  }
+
+  loadServerForm(id: number): void {
+    this.session.loadForm(id).subscribe({
+      next: (form) => this.notify(`Opened "${form.name}" (v${form.version}, ${form.status}).`),
+      error: (err: unknown) => this.notify(`Could not open the form: ${describeError(err)}`),
+    });
+  }
+
+  // --------------------------------------------------------- form view toggles
+
+  /**
+   * The Form Preview only means something with a form open, so the View menu
+   * item is inert (and says why) in BPMN/DMN mode instead of flipping a signal
+   * nothing is reading.
+   */
+  togglePreview(): void {
+    if (this.session.mode() !== "form") {
+      return this.notify("The form preview is only available for form documents.");
+    }
+    this.previewVisible.set(!this.previewVisible());
+  }
+
+  /**
+   * Click on the vertical "Preview Form" tab. The same element is the resize
+   * grab strip, and a drag ends with a click, so a drag that actually moved is
+   * swallowed here rather than collapsing the preview the user was resizing.
+   */
+  togglePreviewFromTab(): void {
+    if (this.previewDragMoved) {
+      this.previewDragMoved = false;
+      return;
+    }
+    this.togglePreview();
+  }
+
+  toggleJson(): void {
+    if (this.session.mode() !== "form") {
+      return this.notify("The JSON Schema is only available for form documents.");
+    }
+    this.jsonVisible.set(!this.jsonVisible());
+  }
+
+  async toggleXml(): Promise<void> {
+    if (this.session.mode() !== "bpmn" && this.session.mode() !== "dmn") {
+      return this.notify("The XML view is only available for BPMN and DMN documents.");
+    }
+    const next = !this.xmlVisible();
+    this.xmlVisible.set(next);
+    if (next) {
+      await this.refreshXml();
+    }
+  }
+
+  async refreshXml(): Promise<void> {
+    const content = await this.currentContent();
+    this.xmlContent.set(content ?? "");
+  }
+
+  private resetFormViews(): void {
+    this.previewVisible.set(true);
+    this.jsonVisible.set(false);
+    this.previewWidth.set(PREVIEW_DEFAULT_WIDTH);
+    this.jsonHeight.set(JSON_DEFAULT_HEIGHT);
+  }
+
+  private resetDiagramViews(): void {
+    this.xmlVisible.set(false);
+    this.xmlHeight.set(JSON_DEFAULT_HEIGHT);
+    this.xmlContent.set("");
+  }
+
+  // ------------------------------------------------------------------ splitters
+
+  /**
+   * Drag the vertical "Preview Form" tab. The preview sits to the *right* of the
+   * Form Definition, so the boundary moves opposite to the pointer: pulling left
+   * widens the preview.
+   *
+   * <p>The dock is anchored to the row's right edge minus the Form Settings pane,
+   * so that - not the pane's own right edge - is what the pointer is measured
+   * from; the width is whatever is left between the pointer and that anchor,
+   * less the tab's own strip. The grab offset keeps the pane from jumping when
+   * the strip is caught anywhere other than its edge.</p>
+   */
+  startPreviewResize(event: PointerEvent): void {
+    const pane = this.canvasPane?.nativeElement;
+    if (!pane) return;
+    const anchorRight = pane.getBoundingClientRect().right - this.settingsWidth();
+    const widthAt = (x: number) => anchorRight - x - PREVIEW_TAB_WIDTH;
+    const grabOffset = this.previewWidth() - widthAt(event.clientX);
+    const max = (pane.clientWidth - this.settingsWidth()) * PREVIEW_MAX_SHARE;
+    this.drag(
+      event,
+      "x",
+      (x) => clamp(widthAt(x) + grabOffset, PREVIEW_MIN_WIDTH, max),
+      this.previewWidth,
+    );
+  }
+
+  /** Drag the JSON panel's top edge; its height grows as the pointer moves up. */
+  startJsonResize(event: PointerEvent): void {
+    const host = this.host.nativeElement;
+    const bottom = host.getBoundingClientRect().bottom;
+    this.drag(event, "y", (y) => clamp(bottom - y, JSON_MIN_HEIGHT, host.clientHeight * JSON_MAX_SHARE), this.jsonHeight);
+  }
+
+  /** Drag the XML panel's top edge; its height grows as the pointer moves up. */
+  startXmlResize(event: PointerEvent): void {
+    const host = this.host.nativeElement;
+    const bottom = host.getBoundingClientRect().bottom;
+    this.drag(event, "y", (y) => clamp(bottom - y, JSON_MIN_HEIGHT, host.clientHeight * JSON_MAX_SHARE), this.xmlHeight);
+  }
+
+  /**
+   * Shared pointer-drag plumbing for both splitters.
+   *
+   * <p>Listeners go on `window` rather than the handle so the drag survives the
+   * pointer leaving the 6px strip, and run outside Angular because a drag emits
+   * a `pointermove` per frame - routing each one through change detection would
+   * re-check the whole modeler sixty times a second for nothing. Signal writes
+   * still refresh the bindings, because they mark the view dirty themselves.</p>
+   *
+   * <p>`previewDragMoved` records whether the pointer travelled far enough to
+   * count as a drag, so the click event a browser fires after pointerup can tell
+   * a real drag from a plain click on the same element. A few pixels of jitter
+   * under the threshold is deliberately still a click: nobody means to resize a
+   * 400px pane by 2px.</p>
+   */
+  private drag(
+    event: PointerEvent,
+    axis: "x" | "y",
+    measure: (client: number) => number,
+    target: WritableSignal<number>,
+  ): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const origin = axis === "x" ? event.clientX : event.clientY;
+    this.zone.runOutsideAngular(() => {
+      let moved = false;
+      const move = (ev: PointerEvent) => {
+        if (!moved && Math.abs((axis === "x" ? ev.clientX : ev.clientY) - origin) <= DRAG_SLOP) {
+          return;
+        }
+        moved = true;
+        target.set(Math.round(measure(axis === "x" ? ev.clientX : ev.clientY)));
+      };
+      const stop = () => {
+        this.previewDragMoved = moved;
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", stop);
+        window.removeEventListener("pointercancel", stop);
+        document.body.style.removeProperty("cursor");
+        document.body.style.removeProperty("user-select");
+      };
+      document.body.style.cursor = axis === "x" ? "col-resize" : "row-resize";
+      document.body.style.userSelect = "none";
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+      window.addEventListener("pointercancel", stop);
+    });
   }
 
   onImportError(message: string): void {
-    this.snackBar.open(`Could not load diagram: ${message}`, "Dismiss", { duration: 4000 });
+    this.notify(`Could not load the document: ${message}`);
   }
 
-  onNameChange(name: string): void {
-    if (!this.definition) return;
-    this.definition = { ...this.definition, name };
-    this.engine.rename(this.definition.id, name);
+  focusIssue(elementId: string): void {
+    try {
+      this.modeler?.get("selection").select(elementId);
+    } catch {
+      // issue refers to something no longer in the diagram
+    }
   }
 
-  goBack(): void {
-    this.router.navigate(["/"]);
-  }
+  // ------------------------------------------------------------------ commands
 
   undo(): void {
-    this.modeler?.get("commandStack").undo();
+    this.commandStack()?.undo();
   }
 
   redo(): void {
-    this.modeler?.get("commandStack").redo();
+    this.commandStack()?.redo();
   }
 
   zoom(direction: 1 | -1): void {
-    const canvas = this.modeler?.get("canvas");
+    const canvas = this.zoomTarget();
     if (!canvas) return;
     const current = canvas.zoom();
     canvas.zoom(Math.max(0.2, current + direction * 0.1));
   }
 
   zoomReset(): void {
-    this.modeler?.get("canvas").zoom("fit-viewport");
+    this.zoomTarget()?.zoom("fit-viewport");
   }
 
-  async saveDraft(): Promise<void> {
-    if (!this.definition || !this.modeler) return;
-    try {
-      const { xml } = await this.modeler.saveXML({ format: true });
-      this.engine.updateXml(this.definition.id, xml);
-      this.snackBar.open("Draft saved.", "Dismiss", { duration: 2000 });
-    } catch (err) {
-      console.error(err);
-      this.snackBar.open("Could not save the diagram.", "Dismiss", { duration: 3000 });
+  // -------------------------------------------------------------------- helpers
+
+  private commandStack(): any | null {
+    return this.modeler?.get?.("commandStack") ?? this.dmnViewer()?.get?.("commandStack") ?? null;
+  }
+
+  private zoomTarget(): any | null {
+    const canvas = this.modeler?.get?.("canvas");
+    if (canvas?.zoom) return canvas;
+    const dmnCanvas = this.dmnViewer()?.get?.("canvas");
+    return dmnCanvas?.zoom ? dmnCanvas : null;
+  }
+
+  /** The dmn-js Manager holds services on the active view, not on itself. */
+  private dmnViewer(): any | null {
+    return this.dmnModeler?.getActiveViewer?.() ?? null;
+  }
+
+  /**
+   * The active document's file content, serialised by whichever editor owns it:
+   * bpmn-js and dmn-js produce XML, and a form's `.form` file holds the form-js
+   * document. Returns null (having said why) when nothing can be serialised.
+   *
+   * <p>The result is cached per kind, because Save All may need it later — once
+   * the user has switched editors, the editor that produced it is gone.</p>
+   */
+  private async currentContent(): Promise<string | null> {
+    const mode = this.session.mode();
+    if (mode === null) return null;
+    const content = await this.serialize(mode);
+    if (content !== null) this.serialized.set(mode, content);
+    return content;
+  }
+
+  /**
+   * The content for a kind that is no longer on screen: the form-js schema,
+   * which the session keeps current, or the XML its editor last produced — taken
+   * now while the editor is still alive, or from the cache captured when it was
+   * left. Null when neither is available, which the caller reports rather than
+   * writing stale XML.
+   */
+  private async captureContent(kind: WorkflowFileKind): Promise<string | null> {
+    if (kind === "form") {
+      const form = this.session.formDocument();
+      if (!form) return null;
+      const content = serializeFormSchema(form.schema);
+      this.serialized.set(kind, content);
+      return content;
     }
-  }
 
-  async deployDefinition(): Promise<void> {
-    if (!this.definition || !this.modeler) return;
-    try {
-      const { xml } = await this.modeler.saveXML({ format: true });
-      this.engine.updateXml(this.definition.id, xml);
-      this.engine.deploy(this.definition.id);
-      this.definition = this.engine.getById(this.definition.id) ?? this.definition;
-      this.snackBar.open(`Deployed as v${this.definition.version}.`, "Dismiss", { duration: 2500 });
-    } catch (err) {
-      console.error(err);
-      this.snackBar.open("Deployment failed — check the diagram for errors.", "Dismiss", {
-        duration: 3500,
-      });
+    const live = await this.serialize(kind);
+    if (live !== null) {
+      this.serialized.set(kind, live);
+      return live;
     }
+    return this.serialized.get(kind) ?? null;
   }
 
-  async downloadXml(): Promise<void> {
-    if (!this.modeler || !this.definition) return;
-    const { xml } = await this.modeler.saveXML({ format: true });
-    downloadFile(`${this.definition.processId}.bpmn`, xml, "application/xml");
-  }
-
-  async downloadSvg(): Promise<void> {
-    if (!this.modeler || !this.definition) return;
-    const { svg } = await this.modeler.saveSVG();
-    downloadFile(`${this.definition.processId}.svg`, svg, "image/svg+xml");
-  }
-
-  onImportFile(event: Event): void {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !this.modeler) return;
-
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const xml = reader.result as string;
-      try {
-        const result = await this.modeler.importXML(xml);
-        if (result.warnings?.length) {
-          console.warn("Import warnings:", result.warnings);
-        }
-        this.modeler.get("canvas").zoom("fit-viewport");
-        this.snackBar.open(`Imported "${file.name}".`, "Dismiss", { duration: 2500 });
-      } catch (err) {
-        console.error(err);
-        this.snackBar.open("That file is not a valid BPMN 2.0 diagram.", "Dismiss", {
-          duration: 3500,
-        });
+  /**
+   * Serialises one kind with whichever editor exists right now. Only the kind
+   * on screen has an editor; for anything else this resolves null without
+   * complaining, because "no editor" is expected rather than an error.
+   */
+  private async serialize(kind: WorkflowFileKind): Promise<string | null> {
+    if (kind === "form") {
+      const form = this.session.formDocument();
+      return form ? serializeFormSchema(form.schema) : null;
+    }
+    if (kind === "dmn") {
+      // The dmn-js *Manager*, not its active viewer: serialisation is a Manager
+      // API (`saveXML`), the same split `editorService` exists for. Asking the
+      // viewer for `saveXML` throws, and the caller only sees a null.
+      if (!this.dmnModeler) {
+        this.notify("The decision table editor is not ready yet - try again in a moment.");
+        return null;
       }
-    };
-    reader.readAsText(file);
-    input.value = "";
+      try {
+        const { xml } = await this.dmnModeler.saveXML({ format: true });
+        return xml ?? null;
+      } catch (err) {
+        this.notify(`Could not serialise the decision table: ${describeError(err)}`);
+        return null;
+      }
+    }
+    if (!this.modeler) return null;
+    try {
+      const { xml } = await this.modeler.saveXML({ format: true });
+      return xml ?? null;
+    } catch (err) {
+      this.notify(`Could not serialise the diagram: ${describeError(err)}`);
+      return null;
+    }
+  }
+
+  private notify(message: string): void {
+    this.snackBar.open(message, "Dismiss", { duration: 3000 });
   }
 }
 
-function downloadFile(filename: string, content: string, mimeType: string): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
+function describeError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  const candidate = err as { error?: { message?: string }; message?: string } | null;
+  return candidate?.error?.message ?? candidate?.message ?? "unexpected error";
+}
+
+/**
+ * Backend error bodies are `{error: "..."}` (CustomWorkflowException) or a
+ * ProblemDetail with `message` - both one level deeper than `describeError`
+ * reads, so a 400 would otherwise degrade to "unexpected error".
+ */
+function describePackageError(err: unknown): string {
+  const body = (err as { error?: unknown } | null)?.error;
+  if (typeof body === "string" && body) return body;
+  if (body && typeof body === "object") {
+    const { message, error } = body as { message?: string; error?: string };
+    if (message) return message;
+    if (typeof error === "string" && error) return error;
+  }
+  return describeError(err);
 }
