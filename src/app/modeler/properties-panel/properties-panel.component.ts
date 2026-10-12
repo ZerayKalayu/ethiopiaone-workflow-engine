@@ -58,7 +58,7 @@ interface PickerOption {
 }
 
 /**
- * Type-aware element editor for the EthiopiaOne modeler, grouped like Camunda
+ * Type-aware element editor for the Malam modeler, grouped like Camunda
  * Modeler (General / element-specific / Documentation). Writes user-task
  * assignments and service-task definitions as `ethio:*` extension children
  * (<ethio:userTask candidateGroups>, <ethio:taskDefinition type> +

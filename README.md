@@ -1,4 +1,4 @@
-# EthiopiaOne Workflow Modeler
+# Malam Workflow Modeler
 
 An Angular 17 BPMN modeling app in the spirit of Camunda Modeler (Desktop), built on
 top of [bpmn-js](https://github.com/bpmn-io/bpmn-js). Same architectural style as the
@@ -17,7 +17,7 @@ Material, signal-based services, no NgModules.
     `.bpmn`/`.svg`, "Save Draft" and "Deploy" (bumps the version and marks the
     definition as deployed).
   - **Custom properties panel** — a hand-rolled panel (no `bpmn-js-properties-panel`
-    dependency) that edits id/name/documentation plus     EthiopiaOne-modeler-specific
+    dependency) that edits id/name/documentation plus     Malam-modeler-specific
     attributes contributed via a custom `ethio:` BPMN moddle extension
     (`src/app/modeler/ethio-moddle-extension.ts`): `assignee`, `candidateGroups`,
     `formKey`, `dueDate`, `priority` on tasks, and `versionTag`/`owner` on the process.

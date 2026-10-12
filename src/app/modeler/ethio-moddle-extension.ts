@@ -1,6 +1,6 @@
 /**
  * bpmn-moddle extension package describing the attributes and extension
- * elements the EthiopiaOne Workflow Modeler understands on top of plain
+ * elements the Malam Workflow Modeler understands on top of plain
  * BPMN 2.0. Passing this into `new BpmnModeler({ moddleExtensions: {
  * ethio: ETHIO_MODDLE_EXTENSION } })` lets bpmn-js read and write `ethio:*`
  * elements without losing them on export/import round-trips.

@@ -1,4 +1,4 @@
-# PLAN: Process Model (BPMN + DMN + Form) — Atlas Workflow Modeler
+# PLAN: Process Model (BPMN + DMN + Form) — Malam Workflow Modeler
 
 > Design agreed Oct 6, 2026. Supersedes nothing; **extends** `PLAN-forms-dmn-integration.md`
 > (whose P1–P6 landed as §37–§44 of the master log). This plan covers the *unified*

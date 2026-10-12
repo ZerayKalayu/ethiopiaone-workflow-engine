@@ -1,6 +1,6 @@
-# EthiopiaOne Workflow Modeler — AGENTS.md (pointer)
+# Malam Workflow Modeler — AGENTS.md (pointer)
 
-This is the **Atlas Workflow Modeler** (`E:\projects\ethiopiaone-workflow-modeler`) — Angular 17 + bpmn-js BPMN modeling app in the spirit of Camunda Modeler (dashboard, drag-and-drop modeler, custom `ethio:` properties panel, in-browser token simulation, localStorage persistence).
+This is the **Malam Workflow Modeler** (`E:\projects\ethiopiaone-workflow-modeler`) — Angular 17 + bpmn-js BPMN modeling app in the spirit of Camunda Modeler (dashboard, drag-and-drop modeler, custom `ethio:` properties panel, in-browser token simulation, localStorage persistence).
 
 ## CRITICAL: read the master session log
 **IMMEDIATELY, at the start of every session, read the canonical session notes with the Read tool:**

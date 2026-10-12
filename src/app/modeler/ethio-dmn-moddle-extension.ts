@@ -1,11 +1,11 @@
 /**
  * dnm-moddle extension package describing the attributes and extension
- * elements the EthiopiaOne Workflow Modeler understands on top of plain
+ * elements the Malam Workflow Modeler understands on top of plain
  * DMN 2.0. Passing this into `new DmnModeler({ moddleExtensions: {
  * ethio: ETHIO_DMN_MODDLE_EXTENSION } })` lets dmn-js read and write `ethio:*`
  * elements without losing them on export/import round-trips.
  *
- * This extension provides custom properties for EthiopiaOne-specific DMN
+ * This extension provides custom properties for Malam-specific DMN
  * decision table configuration that integrates with the Camunda 8 workflow
  * engine's decision requirements definition (DRD) parser.
  */
