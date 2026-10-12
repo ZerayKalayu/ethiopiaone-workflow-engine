@@ -24,6 +24,7 @@ export interface ModelerMenuCommands {
   openRecent(recent: RecentFile): Promise<void>;
   openExample(): void;
   openDmnExample(): void;
+  openFormExample(): void;
   /** File > Save File. Writes the active document, falling back to Save As. */
   save(): Promise<void>;
   /** File > Save File As… */
@@ -123,6 +124,7 @@ export const EMPTY_COMMANDS: ModelerMenuCommands = {
   async openRecent() {},
   openExample() {},
   openDmnExample() {},
+  openFormExample() {},
   async save() {},
   async saveAs() {},
   async saveAll() {},

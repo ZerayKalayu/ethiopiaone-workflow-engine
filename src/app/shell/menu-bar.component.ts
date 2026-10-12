@@ -99,11 +99,15 @@ export const BACKEND_HEALTH_URL = `${BACKEND_BASE_URL}/actuator/health`;
 
       <button mat-menu-item (click)="cmd().openExample()">
         <mat-icon>science</mat-icon>
-        <span>Open Example</span>
+        <span>Open BPMN Example</span>
       </button>
       <button mat-menu-item (click)="cmd().openDmnExample()">
         <mat-icon>science</mat-icon>
         <span>Open DMN Example</span>
+      </button>
+      <button mat-menu-item (click)="cmd().openFormExample()">
+        <mat-icon>science</mat-icon>
+        <span>Open Form Example</span>
       </button>
       <mat-divider></mat-divider>
 

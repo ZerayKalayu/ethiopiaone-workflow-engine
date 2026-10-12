@@ -1113,6 +1113,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     openRecent: (recent) => this.openRecent(recent),
     openExample: () => this.openExample(),
     openDmnExample: () => this.openDmnExample(),
+    openFormExample: () => this.openFormExample(),
     save: () => this.save(),
     saveAs: () => this.saveAs(),
     saveAll: () => this.saveAll(),
@@ -1228,6 +1229,12 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   openDmnExample(): void {
     this.session.adoptExampleDmn();
+  }
+
+  openFormExample(): void {
+    const doc = this.session.adoptExampleForm();
+    // Set before the deferred block can instantiate the editor (as with New Form).
+    this.formInput.set(doc.schema);
   }
 
   closeDocument(): void {
@@ -1458,18 +1465,13 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       return this.notify("Fix the errors in the Problems tab before deploying.");
     }
 
+    // DMN is optional: a package may be BPMN-only or BPMN + Form. When a
+    // decision table is open, send the freshest XML (the cache captured when the
+    // DMN editor was last on screen may hold unsaved edits) and treat an empty
+    // one as absent, so no blank 'dmn' part is uploaded.
     const dmn = this.session.dmnDocument();
-    if (!dmn) {
-      return this.notify(
-        "Open the decision table this process calls (File > New File > DMN Diagram) - a package needs at least one DMN graph.",
-      );
-    }
-    // Freshest DMN XML: the cache captured when the DMN editor was last on
-    // screen (it may hold unsaved edits) wins over the stored document.
-    const dmnXml = this.serialized.get("dmn") ?? dmn.xml;
-    if (!dmnXml.trim()) {
-      return this.notify("The decision table is empty - open it and add a decision first.");
-    }
+    const rawDmn = dmn ? (this.serialized.get("dmn") ?? dmn.xml) : "";
+    const dmnXml = rawDmn && rawDmn.trim() ? rawDmn : null;
 
     const form = this.session.formDocument();
     if (form && !form.serviceId) {
@@ -1481,7 +1483,11 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       next: (result) => {
         this.packageIssues.set(this.toIssues(result.report));
         if (result.published) {
-          const parts = form ? "BPMN + DMN + Form" : "BPMN + DMN";
+          const parts = [
+            "BPMN",
+            ...(dmnXml ? ["DMN"] : []),
+            ...(form ? ["Form"] : []),
+          ].join(" + ");
           this.notify(
             `Process model published: ${result.created.packageKey} v${result.published.version} (${parts}).`,
           );

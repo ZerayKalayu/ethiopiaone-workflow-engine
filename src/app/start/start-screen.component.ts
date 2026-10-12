@@ -50,7 +50,7 @@ import { WorkflowFileKind } from "../services/workflow-file-types";
           </li>
           <li>
             <mat-icon>science</mat-icon>
-            <span><strong>Open Example</strong> / <strong>Open DMN Example</strong> — a worked sample</span>
+            <span><strong>Open BPMN Example</strong> / <strong>Open DMN Example</strong> / <strong>Open Form Example</strong> — a worked sample</span>
           </li>
         </ul>
       </section>

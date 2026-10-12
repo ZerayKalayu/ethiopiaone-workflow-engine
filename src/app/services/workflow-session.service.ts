@@ -22,6 +22,11 @@ import {
   DMN_EXAMPLE_NAME,
   slugify,
 } from "../modeler/example-dmn";
+import {
+  buildFormExampleSchema,
+  FORM_EXAMPLE_KEY,
+  FORM_EXAMPLE_NAME,
+} from "../modeler/example-form";
 import { normaliseFormKey } from "../modeler/ethio-extensions";
 import {
   CustomWorkflowService,
@@ -51,6 +56,32 @@ export interface ProcessModelDeployResult {
 }
 
 /**
+ * One open document shown as a tab. The session keeps the *live* document of the
+ * active tab in the per-kind signals below (that is what the editors read and
+ * write); a tab entry is the snapshot taken when you switch away, so switching
+ * back can restore it without the editor having to survive off-screen — the
+ * "re-import on switch" model, not the keep-every-editor-alive one.
+ */
+export interface OpenTab {
+  id: string;
+  kind: WorkflowFileKind;
+  document: BpmnDefinition | DmnDefinition | FormDocument;
+  fileName: string;
+  handle: unknown | null;
+  dirty: boolean;
+}
+
+/** A tab as the strip needs it: identity and state, never the document body. */
+export interface TabSummary {
+  id: string;
+  kind: WorkflowFileKind;
+  name: string;
+  fileName: string;
+  dirty: boolean;
+  active: boolean;
+}
+
+/**
  * Holds the single document currently open in the editor, mirroring how a
  * desktop modeler works: the file on disk is the source of truth, the in-memory
  * document is what is being edited, and `dirty` tracks unsaved edits.
@@ -72,6 +103,14 @@ export class WorkflowSessionService {
   );
   private readonly _deploying = signal(false);
 
+  /**
+   * The open documents, in tab order, and which one is active. The live
+   * document of the active tab lives in the per-kind signals above; every other
+   * tab holds a snapshot taken when it was last on screen.
+   */
+  private readonly _tabs = signal<OpenTab[]>([]);
+  private readonly _activeTabId = signal<string | null>(null);
+
 /**
    * The file each open document is bound to. One handle and one name per kind, so
    * switching between the three editors never loses where a document came from,
@@ -89,6 +128,29 @@ export class WorkflowSessionService {
   readonly mode = this._mode.asReadonly();
   readonly fileName = this._fileName.asReadonly();
   readonly deploying = this._deploying.asReadonly();
+  readonly activeTabId = this._activeTabId.asReadonly();
+
+  /**
+   * The open documents as the tab strip needs them. The active tab's live state
+   * (its up-to-the-minute dirty flag, in particular) comes from the per-kind
+   * signals, so a dot appears the moment a document is edited without waiting
+   * for a switch.
+   */
+  readonly tabs = computed<TabSummary[]>(() => {
+    const activeId = this._activeTabId();
+    return this._tabs().map((tab) => {
+      const active = tab.id === activeId;
+      const live = active ? this.documentForKind(tab.kind) : null;
+      return {
+        id: tab.id,
+        kind: tab.kind,
+        name: live?.name ?? (tab.document as { name?: string }).name ?? tab.fileName,
+        fileName: tab.fileName,
+        dirty: active ? this._dirtyKinds().has(tab.kind) : tab.dirty,
+        active,
+      };
+    });
+  });
 
   /**
    * Unsaved edits in the *active* document. Derived from the per-kind set so
@@ -261,6 +323,25 @@ export class WorkflowSessionService {
     return def;
   }
 
+  /**
+   * Seeds a new unsaved form with the passport intake example. The key is pinned
+   * to the one the BPMN example's user task binds, so opening both examples
+   * yields a package that validates.
+   */
+  adoptExampleForm(): FormDocument {
+    const def = this.createFormDocument(
+      this.nextFormId(),
+      FORM_EXAMPLE_NAME,
+      buildFormExampleSchema(),
+      FORM_EXAMPLE_KEY,
+    );
+    this.handles.form = null;
+    this._mode.set("form");
+    this.setFileName("form", `${FORM_EXAMPLE_NAME}.form`);
+    this.setDirty("form", true);
+    return def;
+  }
+
   rename(name: string): void {
     if (this._mode() === "dmn") {
       this.renameDmn(name);
@@ -315,6 +396,136 @@ export class WorkflowSessionService {
     this.handles.bpmn = null;
     this.handles.dmn = null;
     this.handles.form = null;
+    this._tabs.set([]);
+    this._activeTabId.set(null);
+  }
+
+  // --------------------------------------------------------------------- tabs
+
+  /**
+   * The live document of one kind, whichever signal holds it. Used by the tab
+   * layer to snapshot the active document and to restore a stored one.
+   */
+  private documentForKind(
+    kind: WorkflowFileKind,
+  ): BpmnDefinition | DmnDefinition | FormDocument | null {
+    if (kind === "bpmn") return this._bpmnDocument();
+    if (kind === "dmn") return this._dmnDocument();
+    return this._formDocument();
+  }
+
+  private setDocumentForKind(
+    kind: WorkflowFileKind,
+    document: BpmnDefinition | DmnDefinition | FormDocument,
+  ): void {
+    if (kind === "bpmn") this._bpmnDocument.set(document as BpmnDefinition);
+    else if (kind === "dmn") this._dmnDocument.set(document as DmnDefinition);
+    else this._formDocument.set(document as FormDocument);
+  }
+
+  /**
+   * Records the document a new/open/example action just put in the live signals
+   * as a brand new tab, and makes it active. Call *after* the opening action has
+   * run, once the live signals hold the new document.
+   */
+  registerActiveTab(): void {
+    const kind = this._mode();
+    if (!kind) return;
+    const document = this.documentForKind(kind);
+    if (!document) return;
+
+    const id = `tab_${Date.now().toString(36)}_${(this.idCounter += 1)}`;
+    const tab: OpenTab = {
+      id,
+      kind,
+      document,
+      fileName: this.names[kind],
+      handle: this.handles[kind] ?? null,
+      dirty: this._dirtyKinds().has(kind),
+    };
+    this._tabs.set([...this._tabs(), tab]);
+    this._activeTabId.set(id);
+  }
+
+  /** Copies the live editing state of the active tab back into its entry. */
+  snapshotActiveTab(): void {
+    const id = this._activeTabId();
+    const kind = this._mode();
+    if (id === null || kind === null) return;
+    const document = this.documentForKind(kind);
+    if (!document) return;
+
+    this._tabs.set(
+      this._tabs().map((tab) =>
+        tab.id === id
+          ? {
+              ...tab,
+              kind,
+              document,
+              fileName: this.names[kind],
+              handle: this.handles[kind] ?? null,
+              dirty: this._dirtyKinds().has(kind),
+            }
+          : tab,
+      ),
+    );
+  }
+
+  /** Loads a stored tab into the live signals, so the editors re-import it. */
+  private loadTab(tab: OpenTab): void {
+    this.setDocumentForKind(tab.kind, tab.document);
+    this.handles[tab.kind] = tab.handle;
+    this.names[tab.kind] = tab.fileName;
+    this._mode.set(tab.kind);
+    this._fileName.set(tab.fileName);
+    this.setDirty(tab.kind, tab.dirty);
+    this._activeTabId.set(tab.id);
+  }
+
+  /**
+   * Makes one tab active. The outgoing tab's live state is snapshotted first so
+   * its unsaved edits are not lost, then the target is restored. Returns false
+   * when the tab is already active or unknown, so the caller can skip the
+   * editor refresh it would otherwise do.
+   */
+  activateTab(id: string): boolean {
+    if (id === this._activeTabId()) return false;
+    const tab = this._tabs().find((candidate) => candidate.id === id);
+    if (!tab) return false;
+    this.snapshotActiveTab();
+    this.loadTab(tab);
+    return true;
+  }
+
+  /**
+   * Closes one tab. When it was the active one, the nearest neighbour is
+   * activated; when it was the last, the session is cleared. The caller owns the
+   * unsaved-changes confirmation.
+   */
+  closeTab(id: string): void {
+    const tabs = this._tabs();
+    const index = tabs.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+
+    const wasActive = this._activeTabId() === id;
+    const remaining = tabs.filter((tab) => tab.id !== id);
+    this._tabs.set(remaining);
+
+    if (!wasActive) return;
+    if (remaining.length === 0) {
+      this.clear();
+      return;
+    }
+    this.loadTab(remaining[Math.min(index, remaining.length - 1)]);
+  }
+
+  /** Whether one tab has unsaved edits, for the close prompt. */
+  isTabDirty(id: string): boolean {
+    const tab = this._tabs().find((candidate) => candidate.id === id);
+    if (!tab) return false;
+    return tab.id === this._activeTabId()
+      ? this._dirtyKinds().has(tab.kind)
+      : tab.dirty;
   }
 
   /**
@@ -616,9 +827,10 @@ return this.saveAsForm(content);
   }
 
   /**
-   * One click ships the whole process model: create the package from the
-   * BPMN, the DMN it calls and (when open) the form, run the backend's
-   * cross-document validation, and publish only when no errors remain.
+   * One click ships the whole process model: create the package from the BPMN,
+   * the DMN it calls (when one is supplied — DMN and Form are both optional) and
+   * the open form, run the backend's cross-document validation, and publish only
+   * when no errors remain.
    *
    * <p>The BPMN XML is passed in freshly serialised by the page's editor,
    * because the on-screen document is the source of truth; the DMN comes
@@ -627,19 +839,19 @@ return this.saveAsForm(content);
    * errors still resolves (never rejects) with `published: null`, so the
    * caller can show the findings rather than an error toast.</p>
    */
-  deployProcessModel(bpmnXml: string, dmnXml: string): Observable<ProcessModelDeployResult> {
+  deployProcessModel(bpmnXml: string, dmnXml?: string | null): Observable<ProcessModelDeployResult> {
     const bpmn = this._bpmnDocument();
     if (!bpmn) return throwError(() => new Error("No BPMN document is open"));
     if (!bpmnXml || !bpmnXml.trim()) {
       return throwError(() => new Error("The diagram is empty - draw a process first"));
     }
-    if (!dmnXml || !dmnXml.trim()) {
-      return throwError(() => new Error("The decision table is empty"));
-    }
 
     const body = new FormData();
     body.append("bpmn", new Blob([bpmnXml], { type: "application/xml" }), `${bpmn.processId || "process"}.bpmn`);
-    body.append("dmn", new Blob([dmnXml], { type: "application/xml" }), "decision.dmn");
+    // DMN is optional: attach a decision graph only when one was supplied.
+    if (dmnXml && dmnXml.trim()) {
+      body.append("dmn", new Blob([dmnXml], { type: "application/xml" }), "decision.dmn");
+    }
 
     const form = this._formDocument();
     if (form) {
@@ -922,6 +1134,7 @@ return this.saveAsForm(content);
     formId: string,
     name: string,
     schema: FormJsSchema,
+    formKey?: string,
   ): FormDocument {
     const now = new Date().toISOString();
     const def: FormDocument = {
@@ -934,8 +1147,10 @@ return this.saveAsForm(content);
       deployed: false,
       // The convention from the design: a new form's key defaults to a slug of
       // its title, canonicalised the way the backend will store it. It stays
-      // editable (and clearable) in the form strip.
-      formKey: normaliseFormKey(slugify(name)) ?? undefined,
+      // editable (and clearable) in the form strip. A caller may pin an explicit
+      // key instead - the examples do, because their keys are fixed by the
+      // diagram that binds them.
+      formKey: normaliseFormKey(formKey ?? slugify(name)) ?? undefined,
     };
     this._formDocument.set(def);
     return def;
