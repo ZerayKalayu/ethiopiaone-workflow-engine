@@ -1,0 +1,63 @@
+{
+  "type": "default",
+  "keyed": true,
+  "components": [
+    {
+      "id": "fullName",
+      "key": "fullName",
+      "type": "textfield",
+      "label": "Full name",
+      "validate": { "required": true }
+    },
+    {
+      "id": "applicationType",
+      "key": "applicationType",
+      "type": "select",
+      "label": "Application type",
+      "valuesSource": "static",
+      "values": [
+        { "value": "NEW PASSPORT" },
+        { "value": "RENEWAL" },
+        { "value": "LOST PASSPORT" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "id": "reason",
+      "key": "reason",
+      "type": "select",
+      "label": "Reason",
+      "valuesSource": "static",
+      "values": [
+        { "value": "-" },
+        { "value": "EXPIRED" },
+        { "value": "PAGE_RUNOUT" },
+        { "value": "EXPIRED_WITH_CORRECTION" },
+        { "value": "VALID_AND_DAMAGED" },
+        { "value": "DAMAGED_WITH_CORRECTION" },
+        { "value": "LOST" },
+        { "value": "LOST_WITH_CORRECTION" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "id": "processingOption",
+      "key": "processingOption",
+      "type": "select",
+      "label": "Processing option",
+      "valuesSource": "static",
+      "values": [
+        { "value": "NORMAL" },
+        { "value": "2 DAYS" },
+        { "value": "5 DAYS" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "id": "docValid",
+      "key": "docValid",
+      "type": "checkbox",
+      "label": "Supporting documents valid"
+    }
+  ]
+}

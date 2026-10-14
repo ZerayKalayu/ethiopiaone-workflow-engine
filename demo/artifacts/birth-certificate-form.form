@@ -1,0 +1,68 @@
+{
+  "type": "default",
+  "keyed": true,
+  "components": [
+    {
+      "id": "alreadyRegistered",
+      "key": "alreadyRegistered",
+      "type": "checkbox",
+      "label": "Birth already registered",
+      "validate": { "required": true }
+    },
+    {
+      "id": "applicantRelationship",
+      "key": "applicantRelationship",
+      "type": "select",
+      "label": "Applicant relationship",
+      "valuesSource": "static",
+      "values": [
+        { "value": "PARENT" },
+        { "value": "GUARDIAN" },
+        { "value": "SELF" },
+        { "value": "OTHER" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "id": "applicantIdProvided",
+      "key": "applicantIdProvided",
+      "type": "checkbox",
+      "label": "Applicant ID provided",
+      "validate": { "required": true }
+    },
+    {
+      "id": "birthPlaceType",
+      "key": "birthPlaceType",
+      "type": "select",
+      "label": "Place of birth",
+      "valuesSource": "static",
+      "values": [
+        { "value": "HEALTH_FACILITY" },
+        { "value": "HOME" },
+        { "value": "OTHER" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "id": "hasBirthNotification",
+      "key": "hasBirthNotification",
+      "type": "checkbox",
+      "label": "Health facility notification",
+      "validate": { "required": true }
+    },
+    {
+      "id": "witnessProvided",
+      "key": "witnessProvided",
+      "type": "checkbox",
+      "label": "Witness provided",
+      "validate": { "required": true }
+    },
+    {
+      "id": "daysSinceBirth",
+      "key": "daysSinceBirth",
+      "type": "number",
+      "label": "Days since birth",
+      "validate": { "required": true }
+    }
+  ]
+}

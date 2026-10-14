@@ -65,7 +65,7 @@ interface PickerOption {
  * taskHeaders) — the exact shape the custom engine's parser consumes — via
  * bpmn-js's modeling service so every edit is undoable.
  *
- * Form key and decision id/reference fields are editable autocompletes, fed
+ * Form Id and decision id/reference fields are editable autocompletes, fed
  * from the open Form/DMN documents in the session and from what is actually
  * deployed (GET /api/v1/forms PUBLISHED rows and GET
  * /api/v1/custom-workflows/dmn callable decisions), so a binding picks a real
@@ -123,10 +123,6 @@ interface PickerOption {
             <mat-label>Owner</mat-label>
             <input matInput [ngModel]="bo.owner" (ngModelChange)="updateProp('owner', $event)" />
           </mat-form-field>
-          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="full">
-            <mat-label>Form Id</mat-label>
-            <input matInput [ngModel]="bo.formId" (ngModelChange)="updateProp('formId', $event)" />
-          </mat-form-field>
           <p class="note">Process variables arrive with the citizen submission; gateways route on them.</p>
         </ng-container>
 
@@ -162,7 +158,7 @@ interface PickerOption {
           <mat-divider></mat-divider>
           <div class="section-label">Form</div>
           <mat-form-field appearance="outline" subscriptSizing="dynamic" class="full">
-            <mat-label>Form key</mat-label>
+            <mat-label>Form Id</mat-label>
             <input
               matInput
               [matAutocomplete]="formKeyAuto"
@@ -176,13 +172,8 @@ interface PickerOption {
               </mat-option>
             </mat-autocomplete>
             <mat-hint *ngIf="formKeyLoadState === 'failed'">
-              Deployed form list unavailable; type the key directly.
+              Deployed form list unavailable; type the id directly.
             </mat-hint>
-          </mat-form-field>
-          <mat-form-field appearance="outline" subscriptSizing="dynamic" class="full">
-            <mat-label>Form Id</mat-label>
-            <input matInput [ngModel]="userTask.formId" (ngModelChange)="setUserTaskProp('formId', $event)" />
-            <mat-hint>Id of the published form the engine serves for this task (legacy; prefer Form key)</mat-hint>
           </mat-form-field>
           <div class="stale-topic" *ngIf="legacyFormAttribute()">
             <p class="note warn">
@@ -543,7 +534,6 @@ export class PropertiesPanelComponent implements OnChanges {
       candidateGroups: this.readUserTask("candidateGroups") ?? "",
       assignee: this.readUserTask("assignee") ?? "",
       formKey: this.readUserTask("formKey") ?? "",
-      formId: this.readUserTask("formId") ?? "",
       dueDate: this.readUserTask("dueDate") ?? "",
       priority: this.readUserTask("priority") ?? "",
     };
@@ -619,16 +609,16 @@ export class PropertiesPanelComponent implements OnChanges {
   }
 
   private readUserTask(prop: string): string | null {
-    // formId/formKey live on <ethio:formDefinition>, not on <ethio:userTask>:
-    // that is the only shape the engine's parser reads. The legacy attribute on
-    // the userTask child is still shown so an older document does not silently
-    // look unbound (hasLegacyFormIdAttribute()).
+    // The Form Id field is backed by <ethio:formDefinition>@formKey (the only
+    // shape the engine resolves), but falls back to a formId binding - element
+    // or the legacy attribute - so an older document still shows its link and
+    // does not silently look unbound. Writing always goes through formKey.
     if (prop === "formId") {
       const v = formIdOf(this.bo);
       return v ?? this.readUserTaskAttr(prop);
     }
     if (prop === "formKey") {
-      const v = formKeyOf(this.bo);
+      const v = formKeyOf(this.bo) ?? formIdOf(this.bo);
       return v ?? this.readUserTaskAttr(prop);
     }
     return this.readUserTaskAttr(prop);
@@ -777,7 +767,7 @@ export class PropertiesPanelComponent implements OnChanges {
     const current = this.readUserTaskAttr("formId") ?? "";
     setFormIdOf(this.bo, current, this.moddle);
     this.modeling.updateProperties(this.element, { extensionElements: this.bo.extensionElements });
-    this.userTask = { ...this.userTask, formId: current };
+    this.userTask = { ...this.userTask, formKey: this.readUserTask("formKey") ?? "" };
   }
 
   roleActive(role: string): boolean {

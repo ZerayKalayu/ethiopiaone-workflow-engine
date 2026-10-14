@@ -1,0 +1,283 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" id="Definitions_BirthCertificate" name="Birth Certificate Eligibility" namespace="http://ethiopiaone.gov.et/dmn">
+  <decision id="birthCertificateEligibility" name="Birth Certificate Eligibility">
+    <decisionTable id="DecisionTable_BirthCertificate" hitPolicy="FIRST">
+      <input id="Input_AlreadyRegistered" label="Birth already registered">
+        <inputExpression id="InputExpression_AlreadyRegistered" typeRef="boolean">
+          <text>alreadyRegistered</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Relationship" label="Applicant relationship">
+        <inputExpression id="InputExpression_Relationship" typeRef="string">
+          <text>applicantRelationship</text>
+        </inputExpression>
+      </input>
+      <input id="Input_ApplicantId" label="Applicant ID provided">
+        <inputExpression id="InputExpression_ApplicantId" typeRef="boolean">
+          <text>applicantIdProvided</text>
+        </inputExpression>
+      </input>
+      <input id="Input_BirthPlace" label="Place of birth">
+        <inputExpression id="InputExpression_BirthPlace" typeRef="string">
+          <text>birthPlaceType</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Notification" label="Health facility notification">
+        <inputExpression id="InputExpression_Notification" typeRef="boolean">
+          <text>hasBirthNotification</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Witness" label="Witness provided">
+        <inputExpression id="InputExpression_Witness" typeRef="boolean">
+          <text>witnessProvided</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Days" label="Days since birth">
+        <inputExpression id="InputExpression_Days" typeRef="integer">
+          <text>daysSinceBirth</text>
+        </inputExpression>
+      </input>
+      <output id="Output_Decision" label="Decision" name="decision" typeRef="string" />
+      <output id="Output_Reason" label="Reason" name="reason" typeRef="string" />
+      <output id="Output_RegType" label="Registration type" name="registrationType" typeRef="string" />
+      <rule id="Rule_1">
+        <description>Birth already registered; request a certified copy instead</description>
+        <inputEntry id="Rule_1_In1">
+          <text>true</text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_1_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_1_Out2">
+          <text>"Birth is already registered. Request a certified copy instead"</text>
+        </outputEntry>
+        <outputEntry id="Rule_1_Out3">
+          <text>"NONE"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_2">
+        <description>Only parent, guardian or the person themselves may apply</description>
+        <inputEntry id="Rule_2_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In2">
+          <text>"OTHER"</text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_2_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_2_Out2">
+          <text>"Only a parent, legal guardian or the registered person may apply"</text>
+        </outputEntry>
+        <outputEntry id="Rule_2_Out3">
+          <text>"NONE"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_3">
+        <description>Applicant ID required</description>
+        <inputEntry id="Rule_3_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In3">
+          <text>false</text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_3_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_3_Out2">
+          <text>"A valid ID of the applicant is required"</text>
+        </outputEntry>
+        <outputEntry id="Rule_3_Out3">
+          <text>"NONE"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_4">
+        <description>Home birth needs witness</description>
+        <inputEntry id="Rule_4_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In4">
+          <text>"HOME"</text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In6">
+          <text>false</text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_4_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_4_Out2">
+          <text>"A witness is required for a birth that occurred outside a health facility"</text>
+        </outputEntry>
+        <outputEntry id="Rule_4_Out3">
+          <text>"NONE"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_5">
+        <description>Health facility birth needs notification</description>
+        <inputEntry id="Rule_5_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In4">
+          <text>"HEALTH_FACILITY"</text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In5">
+          <text>false</text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_5_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_5_Out2">
+          <text>"Birth notification from the health facility is required"</text>
+        </outputEntry>
+        <outputEntry id="Rule_5_Out3">
+          <text>"NONE"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_6">
+        <description>Late registration</description>
+        <inputEntry id="Rule_6_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In7">
+          <text>&gt; 90</text>
+        </inputEntry>
+        <outputEntry id="Rule_6_Out1">
+          <text>"REFER_TO_OFFICER"</text>
+        </outputEntry>
+        <outputEntry id="Rule_6_Out2">
+          <text>"Registration after 90 days: civil registrar review required"</text>
+        </outputEntry>
+        <outputEntry id="Rule_6_Out3">
+          <text>"LATE"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_7">
+        <description>All requirements met</description>
+        <inputEntry id="Rule_7_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_7_Out1">
+          <text>"APPROVED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_7_Out2">
+          <text>"All requirements met"</text>
+        </outputEntry>
+        <outputEntry id="Rule_7_Out3">
+          <text>"ON_TIME"</text>
+        </outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_BirthCertificate">
+      <dmndi:DMNShape id="DMNShape_BirthCertificate" dmnElementRef="birthCertificateEligibility">
+        <dc:Bounds height="80" width="180" x="150" y="80" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

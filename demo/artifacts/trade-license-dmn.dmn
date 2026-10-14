@@ -1,0 +1,291 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" id="Definitions_BusinessLicense" name="Business License Eligibility" namespace="http://ethiopiaone.gov.et/dmn">
+  <decision id="businessLicenseEligibility" name="Business License Eligibility">
+    <decisionTable id="DecisionTable_BusinessLicense" hitPolicy="FIRST">
+      <input id="Input_Age" label="Applicant age">
+        <inputExpression id="InputExpression_Age" typeRef="integer">
+          <text>applicantAge</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Nationality" label="Nationality">
+        <inputExpression id="InputExpression_Nationality" typeRef="string">
+          <text>nationality</text>
+        </inputExpression>
+      </input>
+      <input id="Input_TIN" label="Has TIN">
+        <inputExpression id="InputExpression_TIN" typeRef="boolean">
+          <text>hasTIN</text>
+        </inputExpression>
+      </input>
+      <input id="Input_NameApproved" label="Business name approved">
+        <inputExpression id="InputExpression_NameApproved" typeRef="boolean">
+          <text>businessNameApproved</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Premises" label="Has premises">
+        <inputExpression id="InputExpression_Premises" typeRef="boolean">
+          <text>hasPremises</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Reserved" label="Sector reserved for Ethiopians">
+        <inputExpression id="InputExpression_Reserved" typeRef="boolean">
+          <text>sectorReservedForEthiopians</text>
+        </inputExpression>
+      </input>
+      <input id="Input_Competence" label="Competence certificate">
+        <inputExpression id="InputExpression_Competence" typeRef="string">
+          <text>competenceStatus</text>
+        </inputExpression>
+      </input>
+      <output id="Output_Decision" label="Decision" name="decision" typeRef="string" />
+      <output id="Output_Reason" label="Reason" name="reason" typeRef="string" />
+      <rule id="Rule_1">
+        <description>Applicant must be an adult</description>
+        <inputEntry id="Rule_1_In1">
+          <text>&lt; 18</text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_1_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_1_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_1_Out2">
+          <text>"Applicant must be at least 18 years old"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_2">
+        <description>Foreign applicant in a sector reserved for Ethiopians</description>
+        <inputEntry id="Rule_2_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In2">
+          <text>"Foreign"</text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In6">
+          <text>true</text>
+        </inputEntry>
+        <inputEntry id="Rule_2_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_2_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_2_Out2">
+          <text>"Activity is reserved for Ethiopian nationals"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_3">
+        <description>TIN is required</description>
+        <inputEntry id="Rule_3_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In3">
+          <text>false</text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_3_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_3_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_3_Out2">
+          <text>"A valid TIN is required"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_4">
+        <description>Business name must be approved</description>
+        <inputEntry id="Rule_4_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In4">
+          <text>false</text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_4_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_4_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_4_Out2">
+          <text>"Business name is not approved"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_5">
+        <description>Business premises are required</description>
+        <inputEntry id="Rule_5_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In5">
+          <text>false</text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_5_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_5_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_5_Out2">
+          <text>"Business premises are required"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_6">
+        <description>Professional competence certificate missing</description>
+        <inputEntry id="Rule_6_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_6_In7">
+          <text>"MISSING"</text>
+        </inputEntry>
+        <outputEntry id="Rule_6_Out1">
+          <text>"REJECTED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_6_Out2">
+          <text>"Professional competence certificate is required"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_7">
+        <description>Foreign applicant needs manual verification</description>
+        <inputEntry id="Rule_7_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In2">
+          <text>"Foreign"</text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_7_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_7_Out1">
+          <text>"REFER_TO_OFFICER"</text>
+        </outputEntry>
+        <outputEntry id="Rule_7_Out2">
+          <text>"Foreign applicant: verify investment permit manually"</text>
+        </outputEntry>
+      </rule>
+      <rule id="Rule_8">
+        <description>All requirements met</description>
+        <inputEntry id="Rule_8_In1">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_8_In2">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_8_In3">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_8_In4">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_8_In5">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_8_In6">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="Rule_8_In7">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="Rule_8_Out1">
+          <text>"APPROVED"</text>
+        </outputEntry>
+        <outputEntry id="Rule_8_Out2">
+          <text>"All requirements met"</text>
+        </outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_BusinessLicense">
+      <dmndi:DMNShape id="DMNShape_BusinessLicense" dmnElementRef="businessLicenseEligibility">
+        <dc:Bounds height="80" width="180" x="150" y="80" />
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>

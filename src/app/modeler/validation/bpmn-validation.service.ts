@@ -51,7 +51,11 @@ export class BpmnValidationService {
       return;
     }
 
-    const elements = this.registry.getAll();
+    // bpmn-js registers a synthetic `<id>_label` element for every labeled node,
+    // and that element carries the SAME businessObject as the shape it labels.
+    // Counting them would double every issue and make a single start event read
+    // as "multiple start events", so label elements are excluded here.
+    const elements = this.registry.getAll().filter((el: any) => !el.labelTarget);
 
     const starts = elements.filter(
       (el: any) => el.businessObject?.$type === "bpmn:StartEvent",

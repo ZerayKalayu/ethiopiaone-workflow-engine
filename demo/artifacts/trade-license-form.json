@@ -1,0 +1,27 @@
+{
+  "serviceId": "bbbbbbb1-0000-0000-0000-000000000002",
+  "title": "Business License Intake Form",
+  "formKey": "BUSINESS_LICENSE_INTAKE",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "applicantAge": { "type": "integer", "title": "Applicant age", "x-form-js-type": "number" },
+      "nationality": { "type": "string", "title": "Nationality", "x-form-js-type": "select", "enum": ["Ethiopian", "Foreign"] },
+      "hasTIN": { "type": "boolean", "title": "Has a valid TIN", "x-form-js-type": "checkbox" },
+      "businessNameApproved": { "type": "boolean", "title": "Business name approved", "x-form-js-type": "checkbox" },
+      "hasPremises": { "type": "boolean", "title": "Has business premises", "x-form-js-type": "checkbox" },
+      "sectorReservedForEthiopians": { "type": "boolean", "title": "Sector reserved for Ethiopians", "x-form-js-type": "checkbox" },
+      "competenceStatus": { "type": "string", "title": "Professional competence certificate", "x-form-js-type": "select", "enum": ["PROVIDED", "MISSING"] }
+    },
+    "required": ["applicantAge", "nationality", "hasTIN", "businessNameApproved", "hasPremises", "sectorReservedForEthiopians", "competenceStatus"]
+  },
+  "variableMapping": {
+    "applicantAge": "applicantAge",
+    "nationality": "nationality",
+    "hasTIN": "hasTIN",
+    "businessNameApproved": "businessNameApproved",
+    "hasPremises": "hasPremises",
+    "sectorReservedForEthiopians": "sectorReservedForEthiopians",
+    "competenceStatus": "competenceStatus"
+  }
+}

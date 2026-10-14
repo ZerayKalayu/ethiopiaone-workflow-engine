@@ -628,6 +628,7 @@ function clamp(value: number, min: number, max: number): number {
         min-height: 0;
         display: grid;
         grid-template-columns: 1fr;
+        grid-template-rows: minmax(0, 1fr);
       }
       .layout--with-panel {
         grid-template-columns: 1fr 340px;
@@ -821,8 +822,26 @@ function clamp(value: number, min: number, max: number): number {
         flex-direction: column;
         min-height: 0;
       }
+      /*
+        The details panel and its Run/Problems siblings must scroll: the side
+        pane has a fixed height, so the tab group and its body have to be told
+        to fill and overflow rather than grow. Without this the single grid row
+        sized to the tallest content, the lower sections (e.g. a user task's
+        Form Id) were clipped by :host's overflow:hidden, and .panel's own
+        overflow never engaged because it was never height-constrained.
+      */
+      .side-pane > mat-tab-group {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
       ::ng-deep .side-pane .mat-mdc-tab-body-wrapper {
         flex: 1 1 auto;
+        min-height: 0;
+      }
+      ::ng-deep .side-pane .mat-mdc-tab-body-content {
+        overflow-y: auto;
       }
       .form-meta {
         display: flex;

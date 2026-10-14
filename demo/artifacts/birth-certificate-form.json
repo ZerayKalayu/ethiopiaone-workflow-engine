@@ -1,0 +1,27 @@
+{
+  "serviceId": "21b5a90f-5b6a-4e54-9695-9a95bb61e02c",
+  "title": "Birth Certificate Intake Form",
+  "formKey": "BIRTH_CERTIFICATE_INTAKE",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "alreadyRegistered": { "type": "boolean", "title": "Birth already registered", "x-form-js-type": "checkbox" },
+      "applicantRelationship": { "type": "string", "title": "Applicant relationship", "x-form-js-type": "select", "enum": ["PARENT", "GUARDIAN", "SELF", "OTHER"] },
+      "applicantIdProvided": { "type": "boolean", "title": "Applicant ID provided", "x-form-js-type": "checkbox" },
+      "birthPlaceType": { "type": "string", "title": "Place of birth", "x-form-js-type": "select", "enum": ["HEALTH_FACILITY", "HOME", "OTHER"] },
+      "hasBirthNotification": { "type": "boolean", "title": "Health facility notification", "x-form-js-type": "checkbox" },
+      "witnessProvided": { "type": "boolean", "title": "Witness provided", "x-form-js-type": "checkbox" },
+      "daysSinceBirth": { "type": "integer", "title": "Days since birth", "x-form-js-type": "number" }
+    },
+    "required": ["alreadyRegistered", "applicantRelationship", "applicantIdProvided", "birthPlaceType", "hasBirthNotification", "witnessProvided", "daysSinceBirth"]
+  },
+  "variableMapping": {
+    "alreadyRegistered": "alreadyRegistered",
+    "applicantRelationship": "applicantRelationship",
+    "applicantIdProvided": "applicantIdProvided",
+    "birthPlaceType": "birthPlaceType",
+    "hasBirthNotification": "hasBirthNotification",
+    "witnessProvided": "witnessProvided",
+    "daysSinceBirth": "daysSinceBirth"
+  }
+}

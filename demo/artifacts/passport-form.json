@@ -1,0 +1,23 @@
+{
+  "serviceId": "bbbbbbb1-0000-0000-0000-000000000001",
+  "title": "Passport Intake Form",
+  "formKey": "PASSPORT_INTAKE",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "fullName": { "type": "string", "title": "Full name" },
+      "applicationType": { "type": "string", "title": "Application type", "x-form-js-type": "select", "enum": ["NEW PASSPORT", "RENEWAL", "LOST PASSPORT"] },
+      "reason": { "type": "string", "title": "Reason", "x-form-js-type": "select", "enum": ["-", "EXPIRED", "PAGE_RUNOUT", "EXPIRED_WITH_CORRECTION", "VALID_AND_DAMAGED", "DAMAGED_WITH_CORRECTION", "LOST", "LOST_WITH_CORRECTION"] },
+      "processingOption": { "type": "string", "title": "Processing option", "x-form-js-type": "select", "enum": ["NORMAL", "2 DAYS", "5 DAYS"] },
+      "docValid": { "type": "boolean", "title": "Supporting documents valid", "x-form-js-type": "checkbox" }
+    },
+    "required": ["fullName", "applicationType", "reason", "processingOption"]
+  },
+  "variableMapping": {
+    "fullName": "fullName",
+    "applicationType": "applicationType",
+    "reason": "reason",
+    "processingOption": "processingOption",
+    "docValid": "docValid"
+  }
+}

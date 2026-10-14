@@ -1,0 +1,65 @@
+{
+  "type": "default",
+  "keyed": true,
+  "components": [
+    {
+      "id": "applicantAge",
+      "key": "applicantAge",
+      "type": "number",
+      "label": "Applicant age",
+      "validate": { "required": true }
+    },
+    {
+      "id": "nationality",
+      "key": "nationality",
+      "type": "select",
+      "label": "Nationality",
+      "valuesSource": "static",
+      "values": [
+        { "value": "Ethiopian" },
+        { "value": "Foreign" }
+      ],
+      "validate": { "required": true }
+    },
+    {
+      "id": "hasTIN",
+      "key": "hasTIN",
+      "type": "checkbox",
+      "label": "Has a valid TIN",
+      "validate": { "required": true }
+    },
+    {
+      "id": "businessNameApproved",
+      "key": "businessNameApproved",
+      "type": "checkbox",
+      "label": "Business name approved",
+      "validate": { "required": true }
+    },
+    {
+      "id": "hasPremises",
+      "key": "hasPremises",
+      "type": "checkbox",
+      "label": "Has business premises",
+      "validate": { "required": true }
+    },
+    {
+      "id": "sectorReservedForEthiopians",
+      "key": "sectorReservedForEthiopians",
+      "type": "checkbox",
+      "label": "Sector reserved for Ethiopians",
+      "validate": { "required": true }
+    },
+    {
+      "id": "competenceStatus",
+      "key": "competenceStatus",
+      "type": "select",
+      "label": "Professional competence certificate",
+      "valuesSource": "static",
+      "values": [
+        { "value": "PROVIDED" },
+        { "value": "MISSING" }
+      ],
+      "validate": { "required": true }
+    }
+  ]
+}
