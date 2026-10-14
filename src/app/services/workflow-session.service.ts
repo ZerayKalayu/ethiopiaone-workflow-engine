@@ -69,6 +69,13 @@ export interface OpenTab {
   fileName: string;
   handle: unknown | null;
   dirty: boolean;
+  /**
+   * The document's latest serialised content, as its editor produced it the last
+   * time it was on screen. A BPMN/DMN editor only serialises itself while it
+   * exists, so this is what Save All and the deploy bundle read for an off-screen
+   * tab; the live document object is the source of truth while the tab is active.
+   */
+  content: string | null;
 }
 
 /** A tab as the strip needs it: identity and state, never the document body. */
@@ -110,6 +117,17 @@ export class WorkflowSessionService {
    */
   private readonly _tabs = signal<OpenTab[]>([]);
   private readonly _activeTabId = signal<string | null>(null);
+
+  /**
+   * The most recently *activated* tab of each kind, by tab id.
+   *
+   * <p>This is what makes the deploy rule (D2) answerable: a package ships the
+   * active BPMN plus the newest DMN and form, which are almost never the ones at
+   * the end of the tab strip. "Last tab of this kind in the strip" would be the
+   * wrong answer - activating an older tab makes it the current one without
+   * moving it.</p>
+   */
+  private readonly _lastActiveByKind: Partial<Record<WorkflowFileKind, string>> = {};
 
 /**
    * The file each open document is bound to. One handle and one name per kind, so
@@ -170,12 +188,20 @@ export class WorkflowSessionService {
   constructor() {
     if (typeof window !== "undefined") {
       window.addEventListener("beforeunload", (event) => {
-        if (this._dirtyKinds().size > 0) {
+        if (this.hasDirtyTab()) {
           event.preventDefault();
           event.returnValue = "";
         }
       });
     }
+  }
+
+  /** Whether any open tab - active or not - has unsaved edits. */
+  hasDirtyTab(): boolean {
+    const activeId = this._activeTabId();
+    return this._tabs().some(
+      (tab) => (tab.id === activeId ? this._dirtyKinds().has(tab.kind) : tab.dirty),
+    );
   }
 
   hasDocument(): boolean {
@@ -398,6 +424,9 @@ export class WorkflowSessionService {
     this.handles.form = null;
     this._tabs.set([]);
     this._activeTabId.set(null);
+    this._lastActiveByKind.bpmn = undefined;
+    this._lastActiveByKind.dmn = undefined;
+    this._lastActiveByKind.form = undefined;
   }
 
   // --------------------------------------------------------------------- tabs
@@ -442,9 +471,53 @@ export class WorkflowSessionService {
       fileName: this.names[kind],
       handle: this.handles[kind] ?? null,
       dirty: this._dirtyKinds().has(kind),
+      content: null,
     };
     this._tabs.set([...this._tabs(), tab]);
     this._activeTabId.set(id);
+    this._lastActiveByKind[kind] = id;
+  }
+
+  /** The most recently activated tab of one kind, or null if none is open. */
+  tabIdForKind(kind: WorkflowFileKind): string | null {
+    return this._lastActiveByKind[kind] ?? null;
+  }
+
+  /**
+   * A summary of what a Process Model deploy would ship: the BPMN that has to be
+   * active, and the newest DMN and form alongside it.
+   *
+   * <p>Each entry names the tab it came from, so the choice can be shown to the
+   * user before anything is sent - the whole point of fixing D2 is that the set
+   * is unambiguous *and visible* rather than merely defined.</p>
+   */
+  deploySelection(): {
+    bpmn: TabSummary | null;
+    dmn: TabSummary | null;
+    form: TabSummary | null;
+  } {
+    const summary = (kind: WorkflowFileKind): TabSummary | null => {
+      const id = this._lastActiveByKind[kind];
+      if (id === undefined) return null;
+      return this.tabs().find((tab) => tab.id === id) ?? null;
+    };
+    return { bpmn: summary("bpmn"), dmn: summary("dmn"), form: summary("form") };
+  }
+
+  /**
+   * Records the content a tab's editor last produced. The caller supplies it,
+   * because only the editor that had the document mounted can serialise it; this
+   * is what lets an off-screen tab be saved without switching back to it.
+   */
+  setTabContent(id: string, content: string | null): void {
+    this._tabs.update((tabs) =>
+      tabs.map((tab) => (tab.id === id ? { ...tab, content } : tab)),
+    );
+  }
+
+  /** The stored content of a tab, or null if it never came off an editor. */
+  tabContent(id: string): string | null {
+    return this._tabs().find((tab) => tab.id === id)?.content ?? null;
   }
 
   /** Copies the live editing state of the active tab back into its entry. */
@@ -478,8 +551,12 @@ export class WorkflowSessionService {
     this.names[tab.kind] = tab.fileName;
     this._mode.set(tab.kind);
     this._fileName.set(tab.fileName);
-    this.setDirty(tab.kind, tab.dirty);
+    // The live dirty set describes the *active* document only, so it is rebuilt
+    // from this tab rather than filtered - a dirty BPMN left behind by a previous
+    // tab must not keep marking the toolbar while a clean DMN is on screen.
+    this._dirtyKinds.set(new Set<WorkflowFileKind>(tab.dirty ? [tab.kind] : []));
     this._activeTabId.set(tab.id);
+    this._lastActiveByKind[tab.kind] = tab.id;
   }
 
   /**
@@ -511,6 +588,16 @@ export class WorkflowSessionService {
     const remaining = tabs.filter((tab) => tab.id !== id);
     this._tabs.set(remaining);
 
+    // A closed tab must not stay the remembered "current" one for its kind; the
+    // MRU is derived by id, so pointing at a tab that no longer exists would make
+    // deploySelection() silently skip that kind entirely.
+    for (const kind of ["bpmn", "dmn", "form"] as WorkflowFileKind[]) {
+      if (this._lastActiveByKind[kind] === id) {
+        const next = remaining.filter((tab) => tab.kind === kind).pop();
+        this._lastActiveByKind[kind] = next?.id;
+      }
+    }
+
     if (!wasActive) return;
     if (remaining.length === 0) {
       this.clear();
@@ -526,6 +613,75 @@ export class WorkflowSessionService {
     return tab.id === this._activeTabId()
       ? this._dirtyKinds().has(tab.kind)
       : tab.dirty;
+  }
+
+  /** Merges a change into one tab's stored entry. */
+  private patchTab(id: string, patch: Partial<OpenTab>): void {
+    this._tabs.update((tabs) => tabs.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
+  }
+
+  /**
+   * Writes one **off-screen** tab to its backing file.
+   *
+   * <p>The per-kind writers deliberately read the live document, because Save and
+   * Save As only ever act on what is on screen. An off-screen tab has no editor
+   * and its document is not the live one, so it is written from its own stored
+   * entry instead - which is why the whole tab model carries `handle`, `fileName`
+   * and `content` per tab rather than per kind.</p>
+   *
+   * <p>A tab with no handle (anything from New or an Example) has no file to write
+   * back to, so it is routed through the same picker Save As uses. The caller
+   * supplies the content: only an editor that had the document mounted could have
+   * produced it, and the caller captures it as the tab goes off screen.</p>
+   */
+  async saveTab(tabId: string, content: string): Promise<SavedFile | null> {
+    const tab = this._tabs().find((candidate) => candidate.id === tabId);
+    if (!tab) return null;
+
+    if (!tab.handle) {
+      const fallback = this.withFallbackId(tab);
+      const saved = await this.files.saveAs(content, tab.fileName || fallback, tab.kind);
+      if (!saved) return null;
+      await this.files.addRecent(saved.fileName, tab.kind, saved.handle);
+      this.patchTab(tabId, {
+        handle: saved.handle,
+        fileName: saved.fileName,
+        dirty: false,
+        document: this.withWrittenContent(tab, content),
+      });
+      return saved;
+    }
+
+    await this.files.writeToHandle(tab.handle as any, content);
+    await this.files.addRecent(tab.fileName, tab.kind, tab.handle);
+    this.patchTab(tabId, {
+      dirty: false,
+      document: this.withWrittenContent(tab, content),
+    });
+    return { fileName: tab.fileName, handle: tab.handle };
+  }
+
+  /** The document's own id, for a Save As that has no earlier file name. */
+  private withFallbackId(tab: OpenTab): string {
+    const document = tab.document as any;
+    const id = document?.processId ?? document?.decisionTableId ?? document?.id ?? tab.kind;
+    return withExtension(String(id), tab.kind);
+  }
+
+  /**
+   * A form's schema *is* its file content, so a written form changes nothing
+   * about the document; a BPMN/DMN stores what was written as its XML.
+   */
+  private withWrittenContent(
+    tab: OpenTab,
+    content: string,
+  ): BpmnDefinition | DmnDefinition | FormDocument {
+    if (tab.kind === "form") return tab.document;
+    return {
+      ...(tab.document as BpmnDefinition | DmnDefinition),
+      xml: content,
+      updatedAt: new Date().toISOString(),
+    } as BpmnDefinition | DmnDefinition;
   }
 
   /**
@@ -560,25 +716,30 @@ export class WorkflowSessionService {
   }
 
   /**
-   * Writes every open document with unsaved edits, leaving the editor and the
-   * active tab exactly where they were.
+   * Writes every open tab with unsaved edits, leaving the editor and the active
+   * tab exactly where they were.
    *
-   * <p>Each kind is written with the content its own editor produced — the
-   * caller has to supply that up front, since a document that is not on screen
-   * cannot be re-serialised on demand — and with its own handle and file name, so
-   * a BPMN's XML never lands in a form's `.form` file. Kinds with nothing to save
-   * are skipped, and a cancelled picker for one document does not stop the
-   * others.</p>
+   * <p>Content is supplied per **tab id**: the on-screen tab is serialised live,
+   * while every off-screen tab is written from the content its editor produced the
+   * last time it was on screen - the state the user left it in. Each tab is written
+   * with its own handle, file name and serializer, so one kind's output can never
+   * land in another kind's file. Tabs with nothing to save are skipped, and a
+   * cancelled picker for one document does not stop the others.</p>
    *
-   * @param contents serialised content per kind, for the kinds that are dirty.
-   * @returns the file names written, in menu order.
+   * @param contents serialised content per tab id, for the tabs that are dirty.
+   * @returns the file names written, in tab order.
    */
-  async saveAll(contents: Partial<Record<WorkflowFileKind, string>>): Promise<string[]> {
+  async saveAll(contents: Record<string, string>): Promise<string[]> {
     const written: string[] = [];
-    for (const kind of this.dirtyKinds()) {
-      const content = contents[kind];
+    for (const tab of this._tabs()) {
+      const content = contents[tab.id];
       if (content === undefined) continue;
-      const saved = await this.writeKind(kind, content);
+      if (!this.isTabDirty(tab.id)) continue;
+
+      const saved =
+        tab.id === this._activeTabId()
+          ? await this.writeKind(tab.kind, content)
+          : await this.saveTab(tab.id, content);
       if (saved) written.push(saved.fileName);
     }
     return written;

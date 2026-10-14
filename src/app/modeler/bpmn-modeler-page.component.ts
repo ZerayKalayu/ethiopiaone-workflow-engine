@@ -43,7 +43,6 @@ import {
   WorkflowFileService,
 } from "../services/workflow-file.service";
 import {
-  KIND_LABELS,
   WorkflowFileKind,
   unsupportedFileMessage,
 } from "../services/workflow-file-types";
@@ -72,6 +71,7 @@ import { PropertiesPanelComponent } from "./properties-panel/properties-panel.co
 import { SimulationPanelComponent } from "./simulation-panel/simulation-panel.component";
 import { StartScreenComponent } from "../start/start-screen.component";
 import { ModelerToolbarComponent } from "./toolbar/modeler-toolbar.component";
+import { TabRow, TabStripComponent } from "./tab-strip/tab-strip.component";
 import { BpmnValidationService } from "./validation/bpmn-validation.service";
 
 /** Narrowest the Form Preview may be dragged. */
@@ -156,6 +156,7 @@ function clamp(value: number, min: number, max: number): number {
     FormJsonPanelComponent,
     XmlPanelComponent,
     ModelerToolbarComponent,
+    TabStripComponent,
     PropertiesPanelComponent,
     SimulationPanelComponent,
     ProblemsPanelComponent,
@@ -200,6 +201,18 @@ function clamp(value: number, min: number, max: number): number {
         (deployProcessModel)="deployProcessModel()"
         (togglePanel)="panelVisible.set(!panelVisible())"
       ></app-modeler-toolbar>
+
+      <!--
+        One chip per open document, above the canvas. Every New File / Open File /
+        Open Recent / Open Example adds one, and clicking a chip switches to it -
+        see activateTab, which is the only thing that changes which document the
+        editors show.
+      -->
+      <app-tab-strip
+        [tabs]="tabRows()"
+        (activate)="activateTab($event)"
+        (close)="closeTab($event)"
+      ></app-tab-strip>
 
       <!--
         FORM: form-js draws no chrome of its own, so the form's own header -
@@ -1015,6 +1028,23 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   readonly bpmnXml = computed(() => this.bpmnDocument()?.xml ?? "");
   readonly dmnXml = computed(() => this.dmnDocument()?.xml ?? "");
 
+  /**
+   * The open documents, as the strip needs them: identity and state, never the
+   * document body. Mapped rather than passed straight through so the strip
+   * cannot reach the documents themselves and so its `kind` stays the closed
+   * union the component declares.
+   */
+  readonly tabRows = computed<TabRow[]>(() =>
+    this.session.tabs().map((tab) => ({
+      id: tab.id,
+      kind: tab.kind,
+      name: tab.name,
+      fileName: tab.fileName,
+      dirty: tab.dirty,
+      active: tab.active,
+    })),
+  );
+
   readonly displayName = computed(() => {
     const mode = this.session.mode();
     if (mode === "dmn") return this.dmnDocument()?.name ?? "";
@@ -1080,17 +1110,6 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   private lastFormId: string | null = null;
 
   /**
-   * The most recent serialised content per kind.
-   *
-   * <p>An editor can only serialise itself while it exists, and switching editors
-   * destroys it. Saving every dirty document therefore needs each document's
-   * content captured at the moment it was last on screen — which is also the
-   * latest state the user edited to. A form needs no capture: its schema already
-   * lives in the session, updated on every keystroke.</p>
-   */
-  private readonly serialized = new Map<WorkflowFileKind, string>();
-
-  /**
    * The editor row and the whole screen, used as the measuring boxes the two
    * splitters drag against: the preview may not eat more than half the row, the
    * JSON panel may not eat more than `JSON_MAX_SHARE` of the screen.
@@ -1147,9 +1166,13 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     // only runs when the *mode* changes, which is the transition we care
     // about: hand the newly opened document to a freshly created editor.
     //
-    // Leaving a kind is also the last moment its editor can still serialise
-    // itself, so the outgoing document's content is captured here — Save All
-    // needs it to write a document that is no longer on screen.
+    // Content is NOT captured here any more, and the reason is the tab model.
+    // This effect runs *after* the session has already switched tabs, so by the
+    // time it fires the outgoing tab is no longer the active one and its content
+    // would land on the wrong tab. Capturing therefore happens explicitly, in
+    // `captureActiveTab`, before whatever replaces or switches the document -
+    // which is also the only place that can capture a switch between two tabs
+    // of the same kind, since that never reaches this effect at all.
     //
     // `allowSignalWrites` is required, not decorative: handing the document to
     // the editor means writing `formInput`, and Angular 17 rejects a signal
@@ -1163,9 +1186,6 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
         // well as a new mode - see formDocumentId.
         const formId = mode === "form" ? this.formDocumentId() : null;
 
-        if (this.lastMode !== null && this.lastMode !== mode) {
-          void this.captureContent(this.lastMode);
-        }
         this.lastMode = mode;
 
         if (mode === "form") {
@@ -1206,39 +1226,213 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   // ---------------------------------------------------------------- documents
 
+  /**
+   * Serialises the document on screen into its tab, so the tab can be saved or
+   * bundled without being switched back to.
+   *
+   * <p>This has to happen before *anything* that replaces the live document -
+   * opening another document of the same kind, switching tabs, closing one - and
+   * not only on the way out of a kind. That is the whole reason the tab model
+   * carries content: bpmn-js and dmn-js hold their edits in the mounted editor
+   * and never write them back to the session document, so a second BPMN tab would
+   * otherwise silently discard everything typed into the first.</p>
+   */
+  private async captureActiveTab(): Promise<void> {
+    const id = this.session.activeTabId();
+    if (id === null) return;
+    const content = await this.currentContent();
+    this.session.setTabContent(id, content);
+    // Content alone is not the whole tab: the strip reads the live document while
+    // a tab is on screen and its snapshot once it is not, so a rename would
+    // otherwise snap back to the old name the moment another document opens.
+    this.session.snapshotActiveTab();
+  }
+
+  /**
+   * Runs an action that replaces the live document with a newly opened one.
+   *
+   * <p>Three things have to happen, in this order: the outgoing tab's content is
+   * captured while its editor still exists, the new document is created and
+   * registered as a tab of its own, and the canvas is put in step. The last one is
+   * not optional — opening a second diagram *of the same kind* changes no signal
+   * the `*ngIf` watches, so without it the canvas would keep showing the document
+   * that was open before, which is the same trap `activateTab` has to handle.</p>
+   */
+  private async openNew<T>(create: () => T): Promise<T> {
+    await this.captureActiveTab();
+    const previousKind = this.session.mode();
+    const created = create();
+    this.session.registerActiveTab();
+    await this.reloadCanvasForActiveTab(previousKind);
+    return created;
+  }
+
+  /**
+   * Switches to another tab.
+   *
+   * <p>The outgoing tab's content is captured first, then the session loads the
+   * target into the live signals. The canvases only re-import when the *kind*
+   * changes, so the reload after a same-kind switch is done explicitly here -
+   * see {@link reloadCanvasForActiveTab}.</p>
+   */
+  async activateTab(id: string): Promise<void> {
+    if (id === this.session.activeTabId()) return;
+
+    await this.captureActiveTab();
+    const previousKind = this.session.mode();
+    if (!this.session.activateTab(id)) return;
+    await this.reloadCanvasForActiveTab(previousKind);
+  }
+
+  /**
+   * Closes one tab, asking first when it has unsaved edits. Closing the active tab
+   * activates a neighbour, so the canvas has to be brought in line exactly as it is
+   * on a switch; closing an inactive one changes nothing on screen.
+   */
+  async closeTab(id: string): Promise<void> {
+    const tab = this.session.tabs().find((candidate) => candidate.id === id);
+    if (!tab) return;
+
+    if (tab.dirty) {
+      const confirmed = window.confirm(
+        `"${tab.name}" has unsaved changes.\n\nClose it and discard those changes?`,
+      );
+      if (!confirmed) return;
+    }
+
+    const wasActive = id === this.session.activeTabId();
+    const previousKind = this.session.mode();
+
+    if (wasActive) await this.captureActiveTab();
+    this.session.closeTab(id);
+    if (!wasActive) return;
+
+    if (this.session.activeTabId() === null) {
+      // The last tab went: fall back to the start screen.
+      this.panelVisible.set(true);
+      this.tabIndex.set(0);
+      this.resetFormViews();
+      this.resetDiagramViews();
+      return;
+    }
+    await this.reloadCanvasForActiveTab(previousKind);
+  }
+
+  /**
+   * Puts the editor on screen in step with the newly active tab.
+   *
+   * <p>Across kinds the `*ngIf` on each canvas has already swapped the editor and
+   * the mode-tracking effect has handed the new document over, so there is nothing
+   * left to do. Across the *same* kind nothing is swapped - the canvas stays
+   * mounted - and bpmn-js/dmn-js read their initial XML exactly once, on init, so
+   * without the explicit re-import below the previous tab's diagram would simply
+   * stay on screen. This is the one place that compensates for it.</p>
+   *
+   * <p>What it re-imports is the tab's captured content, not the document's
+   * stored `xml`. bpmn-js and dmn-js hold their edits in the editor and never
+   * write them back, so a tab's `xml` is whatever it was when it was opened or
+   * last saved; `content` is what the user actually left on the canvas. Importing
+   * the stored XML would silently undo their edits on every switch.</p>
+   */
+  private async reloadCanvasForActiveTab(previousKind: WorkflowFileKind | null): Promise<void> {
+    const kind = this.session.mode();
+    if (kind === null) return;
+
+    // A new document was picked: the selection belonged to the old one.
+    this.selectedElement = null;
+
+    if (kind !== previousKind) {
+      // Different editor, or the first document of its kind in this session - in
+      // both cases the canvas was created for exactly this document already.
+      if (this.xmlVisible()) void this.refreshXml();
+      return;
+    }
+
+    if (kind === "form") {
+      // The effect's form-document-id guard already re-fed `formInput`, which is
+      // what `form-canvas` re-imports on; nothing to do beyond the view state.
+      this.resetFormViews();
+      return;
+    }
+
+    const activeId = this.session.activeTabId();
+    const captured = activeId === null ? null : this.session.tabContent(activeId);
+
+    if (kind === "bpmn") {
+      const xml = captured?.trim() ? captured : this.bpmnXml();
+      if (!xml.trim() || !this.modeler) return;
+      try {
+        await this.modeler.importXML(xml);
+        this.modeler.get("canvas").zoom("fit-viewport");
+        // Re-anchor the properties panel the way a fresh import would: the old
+        // selection is gone, so the diagram root is what is on offer.
+        this.selectedElement = this.modeler.get("canvas").getRootElement();
+        this.validation.revalidate();
+      } catch (err) {
+        this.onImportError(describeError(err));
+      }
+      if (this.xmlVisible()) void this.refreshXml();
+      return;
+    }
+
+    // DMN: importXML/saveXML live on the dmn-js Manager, not on its active viewer -
+    // the same split `serialize` and `editorService` already handle.
+    const dmnXml = captured?.trim() ? captured : this.dmnXml();
+    if (!dmnXml.trim() || !this.dmnModeler) return;
+    try {
+      const { warnings } = await this.dmnModeler.importXML(dmnXml);
+      if (warnings?.length) console.warn("DMN import warnings:", warnings);
+      this.dmnViewer()?.get?.("canvas")?.zoom?.("fit-viewport");
+    } catch (err) {
+      this.onImportError(describeError(err));
+    }
+    if (this.xmlVisible()) void this.refreshXml();
+  }
+
   /** File > New File > BPMN Diagram. */
   newFile(): void {
-    this.session.newDocument();
+    void this.openNew(() => this.session.newDocument());
   }
 
   /** File > New File > DMN Diagram. */
   newDmnFile(): void {
-    this.session.newDmnDocument();
+    void this.openNew(() => this.session.newDmnDocument());
   }
 
   /** File > New File > Form. */
   newFormFile(): void {
-    const doc = this.session.newFormDocument();
-    // Set before the deferred block can instantiate the editor.
-    this.formInput.set(doc.schema);
+    void this.openNewForm(() => this.session.newFormDocument());
   }
 
   openExample(): void {
-    this.session.adoptExample();
+    void this.openNew(() => this.session.adoptExample());
   }
 
   openDmnExample(): void {
-    this.session.adoptExampleDmn();
+    void this.openNew(() => this.session.adoptExampleDmn());
   }
 
   openFormExample(): void {
-    const doc = this.session.adoptExampleForm();
-    // Set before the deferred block can instantiate the editor (as with New Form).
+    void this.openNewForm(() => this.session.adoptExampleForm());
+  }
+
+  /**
+   * New/Open for a form, which additionally has to hand the schema over before
+   * the deferred block can instantiate the editor - `formInput` is what that
+   * block reads, and the mode effect only sets it once the editor exists.
+   */
+  private async openNewForm<T extends { schema: FormJsSchema }>(create: () => T): Promise<T> {
+    const doc = await this.openNew(create);
     this.formInput.set(doc.schema);
+    return doc;
   }
 
   closeDocument(): void {
-    if (this.session.dirty() && !window.confirm("Discard unsaved changes?")) return;
+    const activeId = this.session.activeTabId();
+    if (activeId) {
+      void this.closeTab(activeId);
+      return;
+    }
     this.session.clear();
     this.panelVisible.set(true);
     this.tabIndex.set(0);
@@ -1281,7 +1475,12 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
         return;
       }
       const content = await this.files.readHandle(recent.handle);
-      this.adopt({ fileName: recent.fileName, content, kind: recent.kind, handle: recent.handle });
+      await this.adopt({
+        fileName: recent.fileName,
+        content,
+        kind: recent.kind,
+        handle: recent.handle,
+      });
     } catch (err) {
       // The file may have been moved or deleted since it was listed; recents
       // prunes those on read, so drop this one too rather than leaving it to
@@ -1293,22 +1492,24 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Hands an opened file to the session and applies the per-kind follow-up the
-   * editors need. The form-js editor is created by a deferred block that reads
-   * `formInput`, so a form's schema has to be handed over before the block can
-   * instantiate it.
+   * Hands an opened file to the session as a new tab and applies the per-kind
+   * follow-up the editors need. The form-js editor is created by a deferred
+   * block that reads `formInput`, so a form's schema has to be handed over
+   * before the block can instantiate it.
    */
-  private adopt(file: OpenedFile): void {
-    switch (file.kind) {
-      case "dmn":
-        this.session.adoptDmnFile(file);
-        return;
-      case "form":
-        this.formInput.set(this.session.adoptFormFile(file).schema);
-        return;
-      default:
-        this.session.adoptBpmnFile(file);
-    }
+  private async adopt(file: OpenedFile): Promise<void> {
+    const doc = await this.openNew(() => {
+      switch (file.kind) {
+        case "dmn":
+          return this.session.adoptDmnFile(file);
+        case "form":
+          return this.session.adoptFormFile(file);
+        default:
+          return this.session.adoptBpmnFile(file);
+      }
+    });
+    // Set before the deferred block can instantiate the editor (as with New Form).
+    if (file.kind === "form") this.formInput.set((doc as { schema: FormJsSchema }).schema);
   }
 
   /** File > Save File. */
@@ -1339,28 +1540,30 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    * File > Save All Files.
    *
    * <p>Writes every open document that has unsaved edits and leaves the editor
-   * and the active tab exactly where they were. The on-screen document is
-   * serialised live; any other dirty document is written from the content its
-   * editor produced when it was last on screen, which is the state the user left
-   * it in. A document that never got that far — an unsupported new one — is
-   * reported rather than written from stale XML.</p>
+   * and the active tab exactly where they were. The on-screen tab is serialised
+   * live; any other dirty tab is written from the content its editor produced the
+   * last time it was on screen, which is the state the user left it in. A
+   * document that never got that far — an unsupported new one — is reported
+   * rather than written from stale XML.</p>
    */
   async saveAll(): Promise<void> {
-    const dirty = this.session.dirtyKinds();
-    if (dirty.length === 0) {
+    const dirtyTabs = this.session.tabs().filter((tab) => tab.dirty);
+    if (dirtyTabs.length === 0) {
       this.notify("Nothing to save — no documents have unsaved changes.");
       return;
     }
 
-    const active = this.session.mode();
-    const contents: Partial<Record<WorkflowFileKind, string>> = {};
-    const unwritable: WorkflowFileKind[] = [];
+    const activeId = this.session.activeTabId();
+    const contents: Record<string, string> = {};
+    const unwritable: string[] = [];
 
-    for (const kind of dirty) {
+    for (const tab of dirtyTabs) {
       const content =
-        kind === active ? await this.currentContent() : await this.captureContent(kind);
-      if (content !== null) contents[kind] = content;
-      else unwritable.push(kind);
+        tab.id === activeId
+          ? await this.currentContent()
+          : this.session.tabContent(tab.id);
+      if (content !== null && content !== undefined) contents[tab.id] = content;
+      else unwritable.push(tab.name || tab.fileName);
     }
 
     if (Object.keys(contents).length === 0) {
@@ -1376,9 +1579,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
           : "Save cancelled — nothing was written.",
       ];
       if (unwritable.length > 0) {
-        notes.push(
-          `Not written: ${unwritable.map((kind) => KIND_LABELS[kind]).join(", ")}.`,
-        );
+        notes.push(`Not written: ${unwritable.join(", ")}.`);
       }
       this.notify(notes.join(" "));
     } catch (err) {
@@ -1466,16 +1667,40 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     }
 
     // DMN is optional: a package may be BPMN-only or BPMN + Form. When a
-    // decision table is open, send the freshest XML (the cache captured when the
-    // DMN editor was last on screen may hold unsaved edits) and treat an empty
-    // one as absent, so no blank 'dmn' part is uploaded.
+    // decision table is open, send the XML its own editor produced the last
+    // time it was on screen - that is the state the user left it in, and it may
+    // hold edits the document object never saw - and treat an empty result as
+    // absent, so no blank 'dmn' part is uploaded.
+    //
+    // Which DMN and which form that is follows the D2 rule: the BPMN on screen,
+    // plus the most recently used DMN and form. The DMN is never the active tab
+    // here (the guard above requires a BPMN to be active), so its captured
+    // content is authoritative; the stored XML is only a fallback.
+    const selection = this.session.deploySelection();
     const dmn = this.session.dmnDocument();
-    const rawDmn = dmn ? (this.serialized.get("dmn") ?? dmn.xml) : "";
+    const dmnContent = selection.dmn ? this.session.tabContent(selection.dmn.id) : null;
+    const rawDmn = dmn ? (dmnContent?.trim() ? dmnContent : dmn.xml) : "";
     const dmnXml = rawDmn && rawDmn.trim() ? rawDmn : null;
 
     const form = this.session.formDocument();
     if (form && !form.serviceId) {
       return this.notify("Select the service this form belongs to before deploying the process model.");
+    }
+
+    // With one document of each kind open there is nothing to choose, so the
+    // deploy stays the single click it has always been. It is only worth
+    // interrupting once a second tab of a kind makes "which one?" a real
+    // question - and then the answer is shown rather than assumed.
+    if (this.hasAmbiguousDeploySet(selection)) {
+      const shipping = [`BPMN — ${selection.bpmn?.name ?? "—"}`];
+      if (dmnXml) shipping.push(`DMN — ${selection.dmn?.name ?? "—"}`);
+      if (form) shipping.push(`Form — ${selection.form?.name ?? "—"}`);
+      const proceed = window.confirm(
+        `Several documents of the same kind are open.\n\nThis deploy ships:\n${shipping
+          .map((line) => `  • ${line}`)
+          .join("\n")}\n\nContinue?`,
+      );
+      if (!proceed) return;
     }
 
     this.packageIssues.set([]);
@@ -1502,6 +1727,21 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       error: (err: unknown) =>
         this.notify(`Process model deploy failed: ${describePackageError(err)}`),
     });
+  }
+
+  /**
+   * Whether more than one document of a kind is open, which is the only
+   * situation where D2's "the current one of each kind" is a choice the user
+   * might have made differently.
+   */
+  private hasAmbiguousDeploySet(selection: {
+    bpmn: { id: string } | null;
+    dmn: { id: string } | null;
+    form: { id: string } | null;
+  }): boolean {
+    const counts: Record<WorkflowFileKind, number> = { bpmn: 0, dmn: 0, form: 0 };
+    for (const tab of this.session.tabs()) counts[tab.kind] += 1;
+    return (Object.keys(counts) as WorkflowFileKind[]).some((kind) => counts[kind] > 1);
   }
 
   /** Reveals the Problems tab - the destination every deploy failure points at. */
@@ -1764,10 +2004,26 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       });
   }
 
+  /**
+   * Opens a form stored on the server as a new tab.
+   *
+   * <p>`loadForm` replaces the live form document, so - exactly like opening a
+   * file - the outgoing tab's content is captured first and the result is
+   * registered as a tab of its own rather than overwriting whatever form was
+   * already open.</p>
+   */
   loadServerForm(id: number): void {
-    this.session.loadForm(id).subscribe({
-      next: (form) => this.notify(`Opened "${form.name}" (v${form.version}, ${form.status}).`),
-      error: (err: unknown) => this.notify(`Could not open the form: ${describeError(err)}`),
+    void this.captureActiveTab().then(() => {
+      this.session.loadForm(id).subscribe({
+        next: (form) => {
+          this.session.registerActiveTab();
+          // The editor reads `formInput`; the schema has to be in place before
+          // the deferred block can instantiate it, as when opening a .form file.
+          this.formInput.set(form.schema);
+          this.notify(`Opened "${form.name}" (v${form.version}, ${form.status}).`);
+        },
+        error: (err: unknown) => this.notify(`Could not open the form: ${describeError(err)}`),
+      });
     });
   }
 
@@ -1981,39 +2237,17 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    * bpmn-js and dmn-js produce XML, and a form's `.form` file holds the form-js
    * document. Returns null (having said why) when nothing can be serialised.
    *
-   * <p>The result is cached per kind, because Save All may need it later — once
-   * the user has switched editors, the editor that produced it is gone.</p>
+   * <p>The result is also written to the active tab, which is where it is kept:
+   * once the editor is gone the content cannot be produced again, and both Save
+   * All and the deploy bundle read an off-screen document from there.</p>
    */
   private async currentContent(): Promise<string | null> {
     const mode = this.session.mode();
     if (mode === null) return null;
     const content = await this.serialize(mode);
-    if (content !== null) this.serialized.set(mode, content);
+    const tabId = this.session.activeTabId();
+    if (content !== null && tabId !== null) this.session.setTabContent(tabId, content);
     return content;
-  }
-
-  /**
-   * The content for a kind that is no longer on screen: the form-js schema,
-   * which the session keeps current, or the XML its editor last produced — taken
-   * now while the editor is still alive, or from the cache captured when it was
-   * left. Null when neither is available, which the caller reports rather than
-   * writing stale XML.
-   */
-  private async captureContent(kind: WorkflowFileKind): Promise<string | null> {
-    if (kind === "form") {
-      const form = this.session.formDocument();
-      if (!form) return null;
-      const content = serializeFormSchema(form.schema);
-      this.serialized.set(kind, content);
-      return content;
-    }
-
-    const live = await this.serialize(kind);
-    if (live !== null) {
-      this.serialized.set(kind, live);
-      return live;
-    }
-    return this.serialized.get(kind) ?? null;
   }
 
   /**
