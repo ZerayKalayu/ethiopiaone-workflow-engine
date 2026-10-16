@@ -2,6 +2,7 @@ import { CommonModule } from "@angular/common";
 import {
   Component,
   ElementRef,
+  HostListener,
   NgZone,
   OnDestroy,
   OnInit,
@@ -25,7 +26,7 @@ import { MatProgressSpinnerModule } from "@angular/material/progress-spinner";
 import { MatSnackBar, MatSnackBarModule } from "@angular/material/snack-bar";
 import { MatTabsModule } from "@angular/material/tabs";
 import { MatTooltipModule } from "@angular/material/tooltip";
-import { map } from "rxjs";
+import { firstValueFrom, map } from "rxjs";
 import { AppShellService, ModelerMenuCommands } from "../core/services/app-shell.service";
 import {
   CustomWorkflowService,
@@ -33,6 +34,11 @@ import {
   PackageFinding,
   PackageValidationReport,
   ProcessModelPackage,
+} from "../core/services/custom-workflow.service";
+import type {
+  ActiveService,
+  CatalogServiceOption,
+  PackageArtifacts,
 } from "../core/services/custom-workflow.service";
 import { FormJsSchema } from "../models/form.model";
 import { ValidationIssue } from "../models/workflow.model";
@@ -48,10 +54,18 @@ import {
 } from "../services/workflow-file-types";
 import {
   WorkflowSessionService,
+  DmnViewState,
   serializeFormSchema,
 } from "../services/workflow-session.service";
 import { BpmnCanvasComponent } from "./bpmn-canvas.component";
 import { BindServiceDialogComponent } from "./bind-service-dialog.component";
+import { DiscardChangesDialogComponent } from "./discard-changes-dialog.component";
+import type {
+  CloseChoice,
+  DiscardChangesDialogData,
+} from "./discard-changes-dialog.component";
+import { NewWorkflowDialogComponent } from "./new-workflow-dialog.component";
+import { OpenPackageDialogComponent } from "./open-package-dialog.component";
 import { DmnCanvasComponent } from "./dmn-canvas.component";
 // Referenced only inside an `@defer` block, so the form-js bundle (~690 kB) is
 // only downloaded when a form is actually opened - same as the other canvases.
@@ -70,6 +84,7 @@ import { ProblemsPanelComponent } from "./problems-panel/problems-panel.componen
 import { PropertiesPanelComponent } from "./properties-panel/properties-panel.component";
 import { SimulationPanelComponent } from "./simulation-panel/simulation-panel.component";
 import { StartScreenComponent } from "../start/start-screen.component";
+import { StartInstanceDialogComponent } from "../shell/start-instance-dialog.component";
 import { ModelerToolbarComponent } from "./toolbar/modeler-toolbar.component";
 import { TabRow, TabStripComponent } from "./tab-strip/tab-strip.component";
 import { BpmnValidationService } from "./validation/bpmn-validation.service";
@@ -176,10 +191,15 @@ function clamp(value: number, min: number, max: number): number {
       <app-modeler-toolbar
         [name]="displayName()"
         [fileName]="session.fileName()"
-        [dirty]="session.dirty()"
         [version]="displayVersion()"
-        [deployed]="displayDeployed()"
-        [deploying]="session.deploying()"
+        [bound]="workflowBound()"
+        [workflowServiceName]="workflowServiceName()"
+        [workflowStatus]="workflowStatus()"
+        [workflowDirty]="session.hasDirtyTab()"
+        [workflowBusy]="lifecycleBusy()"
+        [busyAction]="busyAction() ?? ''"
+        [publishDisabled]="publishDisabled()"
+        [publishDisabledReason]="publishDisabledReason()"
         [deployDisabled]="deployBlocked()"
         [panelVisible]="panelVisible()"
         (nameChange)="rename($event)"
@@ -194,11 +214,10 @@ function clamp(value: number, min: number, max: number): number {
         (exportSvg)="exportSvg()"
         (exportDmnXml)="exportDmnXml()"
         (exportDmnSvg)="exportDmnSvg()"
-        (save)="save()"
+        (save)="saveWorkflow()"
         (saveAs)="saveAs()"
-        (deploy)="deploy()"
-        [processModelDisabled]="mode !== 'bpmn' || session.deploying()"
-        (deployProcessModel)="deployProcessModel()"
+        (publishWorkflow)="publishWorkflow()"
+        (deployTest)="deployTest()"
         (togglePanel)="panelVisible.set(!panelVisible())"
       ></app-modeler-toolbar>
 
@@ -212,6 +231,8 @@ function clamp(value: number, min: number, max: number): number {
         [tabs]="tabRows()"
         (activate)="activateTab($event)"
         (close)="closeTab($event)"
+        (reorder)="session.moveTab($event.from, $event.to)"
+        (create)="onCreateTab($event)"
       ></app-tab-strip>
 
       <!--
@@ -617,10 +638,16 @@ function clamp(value: number, min: number, max: number): number {
   `,
   styles: [
     `
+      /*
+        The shell is [menu | page | status bar] in one 100vh column, so the page
+        must take what is left rather than claim the whole viewport - which it
+        used to do, pushing 40px (and now 68px) past the bottom edge.
+      */
       :host {
         display: flex;
         flex-direction: column;
-        height: 100vh;
+        flex: 1 1 auto;
+        min-height: 0;
         overflow: hidden;
       }
       .layout {
@@ -966,6 +993,55 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   ]);
 
   /**
+   * The toolbar's lifecycle segment, read straight off the session: which catalog
+   * service the three open documents belong to (File > New File > Package), where the
+   * server-side package stands, and whether the two verbs may act.
+   *
+   * <p>An unbound document has no package and no service, so the chip shows the
+   * file instead and Publish routes through the raw package deploy that has always
+   * backed "Deploy Process Model".</p>
+   */
+  readonly workflowServiceName = computed(() => this.session.serviceBinding()?.serviceName ?? "");
+  readonly workflowBound = computed(() => this.session.serviceBinding() !== null);
+
+  /**
+   * Effective lifecycle state, not just the stored package status: a PUBLISHED
+   * package with edits back on screen reads as DRAFT until those edits are saved,
+   * which is exactly when the next publish would ship them. A session with no
+   * package at all is UNSAVED.
+   */
+  readonly workflowStatus = computed(() => {
+    const pkg = this.session.workflowPackage();
+    if (!pkg) return "UNSAVED";
+    return this.session.hasDirtyTab() ? "DRAFT" : pkg.status;
+  });
+
+  /** Which lifecycle verb is in flight, so the spinner lands on the right button. */
+  readonly busyAction = signal<"save" | "publish" | "test-deploy" | null>(null);
+  readonly lifecycleBusy = computed(() => this.busyAction() !== null);
+
+  /**
+   * Publish is the process-model release, so it only runs from the BPMN diagram,
+   * only when nothing else is in flight, and only once the diagram has no
+   * error-level issue - the same gate the old Deploy button used, now explained
+   * up front instead of after a click.
+   */
+  readonly publishDisabled = computed(
+    () => this.session.mode() !== "bpmn" || this.lifecycleBusy() || this.deployBlocked(),
+  );
+  readonly publishDisabledReason = computed(() => {
+    if (this.session.mode() !== "bpmn") {
+      return "Open the BPMN diagram — the process model publishes from the diagram";
+    }
+    if (this.lifecycleBusy()) return "An operation is already in progress";
+    const errors = this.validation.errorCount();
+    if (errors > 0) {
+      return `Fix ${errors} validation problem${errors === 1 ? "" : "s"} to publish`;
+    }
+    return "";
+  });
+
+  /**
    * Whether the Form Preview is docked between the Form Definition and the
    * Form Settings, and whether the JSON Schema is docked above the bottom bar.
    * Both default to the Camunda Modeler arrangement - preview open, JSON
@@ -1078,13 +1154,6 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     return this.bpmnDocument()?.version ?? 1;
   });
 
-  readonly displayDeployed = computed(() => {
-    const mode = this.session.mode();
-    if (mode === "dmn") return this.dmnDocument()?.deployed ?? false;
-    if (mode === "form") return this.formDocument()?.deployed ?? false;
-    return this.bpmnDocument()?.deployed ?? false;
-  });
-
   /** Deploy is only gated on validation for BPMN; forms validate on the server. */
   readonly deployBlocked = computed(
     () => this.session.mode() === "bpmn" && this.validation.deployBlocked(),
@@ -1147,20 +1216,24 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     newBpmnFile: () => this.newFile(),
     newDmnFile: () => this.newDmnFile(),
     newFormFile: () => this.newFormFile(),
+    newWorkflow: () => this.newWorkflow(),
     openFile: (filterId) => this.openFile(filterId),
     openRecent: (recent) => this.openRecent(recent),
+    openPackageFromServer: () => this.openPackageFromServer(),
     openExample: () => this.openExample(),
     openDmnExample: () => this.openDmnExample(),
     openFormExample: () => this.openFormExample(),
-    save: () => this.save(),
+    save: () => this.saveWorkflow(),
     saveAs: () => this.saveAs(),
     saveAll: () => this.saveAll(),
     exportXml: () => this.exportXml(),
     exportSvg: () => this.exportSvg(),
     exportDmnXml: () => this.exportDmnXml(),
     exportDmnSvg: () => this.exportDmnSvg(),
-    deploy: () => this.deploy(),
-    deployProcessModel: () => this.deployProcessModel(),
+    deployTest: () => this.deployTest(),
+    publishWorkflow: () => this.publishWorkflow(),
+    openProblems: () => this.showProblems(),
+    startInstance: () => this.startInstance(),
       deployForm: () => this.deployForm(),
       publishForm: () => this.publishForm(),
       deployDmn: () => void this.deployDmn(),
@@ -1231,10 +1304,46 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       },
       { allowSignalWrites: true },
     );
+
+    /*
+     * The status bar lives outside this component, so the Problems tallies are
+     * pushed up through the shell instead of being read from here. Pushing writes
+     * another signal, which Angular rejects inside an effect without the flag -
+     * same reason the effect above carries it.
+     */
+    effect(
+      () => {
+        let errors = 0;
+        let warnings = 0;
+        for (const issue of this.allIssues()) {
+          if (issue.severity === "error") errors += 1;
+          else warnings += 1;
+        }
+        this.shell.setProblems({ errors, warnings });
+      },
+      { allowSignalWrites: true },
+    );
   }
 
   ngOnInit(): void {
     this.shell.registerCommands(this.commands);
+  }
+
+  /**
+   * Makes the toolbar's and File menu's keyboard hints real. Ctrl/Cmd+S is Save,
+   * Ctrl/Cmd+Shift+S is Save As; both go through the same session-aware routing
+   * the menus use, so a bound workflow saves its server draft and a standalone
+   * document writes its file. The event is claimed only when a document is open,
+   * so the browser's own Ctrl+S is left alone on the start screen.
+   */
+  @HostListener("window:keydown", ["$event"])
+  onGlobalKeydown(event: KeyboardEvent): void {
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (!ctrl || event.altKey || this.session.mode() === null) return;
+    if (event.key.toLowerCase() !== "s") return;
+    event.preventDefault();
+    if (event.shiftKey) void this.saveAs();
+    else void this.saveWorkflow();
   }
 
   ngOnDestroy(): void {
@@ -1261,6 +1370,12 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (id === null) return;
     const content = await this.currentContent();
     this.session.setTabContent(id, content);
+    // Which DMN view is on screen lives in the dmn-js manager, which the switch
+    // is about to tear down, so it is captured alongside the content for the same
+    // reason: it cannot be recovered once the editor is gone.
+    if (this.session.mode() === "dmn") {
+      this.session.setTabDmnView(id, this.currentDmnView());
+    }
     // Content alone is not the whole tab: the strip reads the live document while
     // a tab is on screen and its snapshot once it is not, so a rename would
     // otherwise snap back to the old name the moment another document opens.
@@ -1312,11 +1427,20 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     const tab = this.session.tabs().find((candidate) => candidate.id === id);
     if (!tab) return;
 
+    // A clean document closes silently, the way a desktop modeler does; only a
+    // document with unsaved edits is worth stopping for. The prompt offers the
+    // same three answers as Camunda Modeler: Save / Don't Save / Cancel.
     if (tab.dirty) {
-      const confirmed = window.confirm(
-        `"${tab.name}" has unsaved changes.\n\nClose it and discard those changes?`,
+      const choice = await firstValueFrom(
+        this.dialog
+          .open<DiscardChangesDialogComponent, DiscardChangesDialogData, CloseChoice>(
+            DiscardChangesDialogComponent,
+            { data: { name: tab.name }, width: "420px", autoFocus: false },
+          )
+          .afterClosed(),
       );
-      if (!confirmed) return;
+      if (choice !== "save" && choice !== "discard") return;
+      if (choice === "save" && !(await this.saveTabForClose(id))) return;
     }
 
     const wasActive = id === this.session.activeTabId();
@@ -1335,6 +1459,32 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       return;
     }
     await this.reloadCanvasForActiveTab(previousKind);
+  }
+
+  /**
+   * Saves one tab as "Save" in the close prompt would: the active tab is
+   * serialised live (only the mounted editor can produce it), an off-screen tab
+   * is written from the content its editor left behind, and a bound package is
+   * saved to the server as a draft so its BPMN + DMN + Form stay together.
+   *
+   * @returns true only when something was written, so a cancelled picker (or a
+   * document the editor never produced content for) aborts the close instead of
+   * dropping the edits.
+   */
+  private async saveTabForClose(id: string): Promise<boolean> {
+    if (this.session.serviceBinding()) {
+      return this.saveWorkflowDraft();
+    }
+
+    const isActive = id === this.session.activeTabId();
+    const content = isActive ? await this.currentContent() : this.session.tabContent(id);
+    if (content === null || content === undefined) return false;
+
+    const saved = isActive
+      ? await this.session.save(content)
+      : await this.session.saveTab(id, content);
+
+    return saved !== null;
   }
 
   /**
@@ -1402,6 +1552,9 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       const { warnings } = await this.dmnModeler.importXML(dmnXml);
       if (warnings?.length) console.warn("DMN import warnings:", warnings);
       this.dmnViewer()?.get?.("canvas")?.zoom?.("fit-viewport");
+      // `importXML` reopens the view the *manager* was last on, which on a
+      // same-kind switch is the tab we just left; open this tab's own view.
+      this.restoreDmnView();
     } catch (err) {
       this.onImportError(describeError(err));
     }
@@ -1421,6 +1574,167 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   /** File > New File > Form. */
   newFormFile(): void {
     void this.openNewForm(() => this.session.newFormDocument());
+  }
+
+  /** The tab bar's "+" menu: same handlers as File > New File, by kind. */
+  onCreateTab(kind: TabRow["kind"]): void {
+    switch (kind) {
+      case "bpmn":
+        this.newFile();
+        break;
+      case "dmn":
+        this.newDmnFile();
+        break;
+      case "form":
+        this.newFormFile();
+        break;
+    }
+  }
+
+  /**
+   * File > New File > Package: start a service-bound session of three artifacts.
+   *
+   * <p>Reads the catalog and which services already own a workflow so the picker
+   * can be honest about each one. A service with an in-progress DRAFT is disabled
+   * (only one DRAFT is allowed); a service that is already PUBLISHED stays
+   * selectable, and the dialog warns that the new package becomes its next
+   * version — that is the versioning path, and publishing the new draft retires
+   * the live one. A failed active-check does not block the flow: it is treated as
+   * "nothing exists yet" and the backend stays the final gate.</p>
+   */
+  newWorkflow(): void {
+    this.customWorkflow.listCatalogServices().subscribe({
+      next: (services) => {
+        this.customWorkflow.listActiveServices().subscribe({
+          next: (active) => this.openNewWorkflowDialog(services, active),
+          error: () => this.openNewWorkflowDialog(services, []),
+        });
+      },
+      error: (err: unknown) => this.notify(`Could not load services: ${describeError(err)}`),
+    });
+  }
+
+  private openNewWorkflowDialog(
+    services: CatalogServiceOption[],
+    active: ActiveService[],
+  ): void {
+    const byService = new Map<string, { draft: boolean; publishedKey: string | null }>();
+    for (const entry of active) {
+      const current = byService.get(entry.serviceId) ?? { draft: false, publishedKey: null };
+      if (entry.status === "DRAFT") current.draft = true;
+      if (entry.status === "PUBLISHED") current.publishedKey = entry.packageKey;
+      byService.set(entry.serviceId, current);
+    }
+    const choices = services
+      .map((service) => {
+        const entry = byService.get(service.id);
+        return {
+          service,
+          draftInProgress: entry?.draft ?? false,
+          publishedKey: entry?.publishedKey ?? null,
+        };
+      })
+      .sort((a, b) => a.service.name.localeCompare(b.service.name));
+
+    this.dialog
+      .open(NewWorkflowDialogComponent, {
+        data: { services: choices },
+        width: "520px",
+        autoFocus: false,
+      })
+      .afterClosed()
+      .subscribe((chosen: CatalogServiceOption | null) => {
+        if (chosen) void this.beginWorkflow(chosen);
+      });
+  }
+
+  /** Replaces the session with a fresh workflow for the chosen service. */
+  private async beginWorkflow(service: CatalogServiceOption): Promise<void> {
+    await this.captureActiveTab();
+    const previousKind = this.session.mode();
+    this.session.startWorkflow({ serviceId: service.id, serviceName: service.name });
+    await this.reloadCanvasForActiveTab(previousKind);
+    this.notify(`Started a package for ${service.name}: BPMN + DMN + Form.`);
+  }
+
+  /**
+   * File > Open Package from Server…: list the packages on the server, pick one,
+   * and reopen its stored artifacts as an editable session.
+   *
+   * <p>A PUBLISHED package is opened just like a DRAFT, because the next save
+   * forks a new draft version rather than editing the live one — the session
+   * records the package status so {@link saveWorkflowDraft} picks the right verb.
+   * That is what makes a live workflow editable without taking it out of service
+   * first.</p>
+   */
+  openPackageFromServer(): void {
+    this.customWorkflow.listPackages().subscribe({
+      next: (packages) => this.openPackageDialog(packages),
+      error: (err: unknown) => this.notify(`Could not load packages: ${describeError(err)}`),
+    });
+  }
+
+  private openPackageDialog(packages: ProcessModelPackage[]): void {
+    this.dialog
+      .open(OpenPackageDialogComponent, {
+        data: { packages },
+        width: "560px",
+        autoFocus: false,
+      })
+      .afterClosed()
+      .subscribe((chosen: ProcessModelPackage | null) => {
+        if (chosen) void this.loadPackage(chosen);
+      });
+  }
+
+  /**
+   * Replaces the session with the stored artifacts of one package. The three
+   * tabs are rebuilt by {@link WorkflowSessionService.adoptPackage}, so this only
+   * has to fetch them, resolve the service name for the binding chip, and hand
+   * the canvas the document that is now active — the same dance
+   * {@link beginWorkflow} and {@link loadServerForm} each do their own way.
+   */
+  private async loadPackage(pkg: ProcessModelPackage): Promise<void> {
+    await this.captureActiveTab();
+    const previousKind = this.session.mode();
+
+    let artifacts: PackageArtifacts;
+    try {
+      artifacts = await firstValueFrom(this.customWorkflow.getPackageArtifacts(pkg.id));
+    } catch (err) {
+      this.notify(`Could not open the package: ${describeError(err)}`);
+      return;
+    }
+
+    this.session.adoptPackage(artifacts, await this.serviceNameFor(artifacts.serviceCatalogId));
+
+    // The editor reads `formInput`; it has to be in place before the deferred
+    // block can instantiate the form editor, as when opening a .form file.
+    const form = this.session.formDocument();
+    if (form) this.formInput.set(form.schema);
+
+    await this.reloadCanvasForActiveTab(previousKind);
+    this.notify(
+      `Opened ${artifacts.packageKey} v${artifacts.version} (${artifacts.status.toLowerCase()}).` +
+        (artifacts.status === "PUBLISHED"
+          ? " Saving it creates a new draft version."
+          : ""),
+    );
+  }
+
+  /**
+   * The display name of a package's service, for the binding chip. A package
+   * created before V47 has no service recorded, in which case there is no name
+   * to resolve and the session leaves the workflow unbound.
+   */
+  private async serviceNameFor(serviceId: string | null): Promise<string> {
+    if (!serviceId) return "";
+    try {
+      const services = await firstValueFrom(this.customWorkflow.listCatalogServices());
+      return services.find((service) => service.id === serviceId)?.name ?? "";
+    } catch {
+      return "";
+    }
   }
 
   openExample(): void {
@@ -1531,8 +1845,22 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (file.kind === "form") this.formInput.set((doc as { schema: FormJsSchema }).schema);
   }
 
-  /** File > Save File. */
-  async save(): Promise<void> {
+  /**
+   * The single Save verb, shared by the toolbar and File > Save. It routes by
+   * session: a bound package (File > New File > Package) is saved to the server as a
+   * package DRAFT, so the whole BPMN + DMN + Form unit stays together; any other
+   * document is written to its own file, exactly as before.
+   */
+  async saveWorkflow(): Promise<void> {
+    if (this.session.serviceBinding()) {
+      await this.saveWorkflowDraft();
+      return;
+    }
+    await this.saveToFile();
+  }
+
+  /** File > Save File / unbound toolbar Save. Writes the active document to its file. */
+  async saveToFile(): Promise<void> {
     const content = await this.currentContent();
     if (content === null) return;
     try {
@@ -1646,7 +1974,14 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   // ------------------------------------------------------------------ deploys
 
-  async deploy(): Promise<void> {
+  /**
+   * Raw single-artifact engine deploy. It exists for an unbound document only -
+   * the toolbar keeps it in the overflow menu as "Deploy (test)", and File >
+   * Deploy (test) mirrors that. A bound session never reaches here: its release
+   * path is Publish, which ships the whole package.
+   */
+  async deployTest(): Promise<void> {
+    if (this.lifecycleBusy()) return;
     if (this.session.mode() === "form") return this.deployForm();
     if (this.session.mode() === "dmn") return this.deployDmn();
     const xml = await this.currentContent();
@@ -1654,12 +1989,12 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.validation.deployBlocked()) {
       return this.notify("Fix the errors in the Problems tab before deploying.");
     }
-    this.session
-      .deploy(xml)
-      .subscribe({
-        next: (def) => this.notify(`Deployed as v${def.version}.`),
-        error: (err: unknown) => this.notify(`Deployment failed: ${describeError(err)}`),
-      });
+    this.busyAction.set("test-deploy");
+    this.session.deploy(xml).subscribe({
+      next: (def) => this.notify(`Deployed as v${def.version}.`),
+      error: (err: unknown) => this.notify(`Deployment failed: ${describeError(err)}`),
+      complete: () => this.busyAction.set(null),
+    });
   }
 
   /**
@@ -1722,6 +2057,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       if (!proceed) return;
     }
 
+    this.busyAction.set("publish");
     this.packageIssues.set([]);
     this.session.deployProcessModel(bpmnXml, dmnXml).subscribe({
       next: (result) => {
@@ -1745,6 +2081,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       },
       error: (err: unknown) =>
         this.notify(`Process model deploy failed: ${describePackageError(err)}`),
+      complete: () => this.busyAction.set(null),
     });
   }
 
@@ -1763,10 +2100,158 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     return (Object.keys(counts) as WorkflowFileKind[]).some((kind) => counts[kind] > 1);
   }
 
+  /**
+   * The bundle a draft save or a publish sends: the BPMN serialised on screen,
+   * plus the DMN the D2 rule picks (the most recently activated DMN tab's own
+   * content, falling back to the stored XML).
+   *
+   * <p>Shared by {@link saveWorkflowDraft} and {@link publishWorkflow} so the
+   * draft that is saved and the draft that is published are byte-identical -
+   * a publish must never ship something other than what was last saved.</p>
+   */
+  private async workflowBundle(): Promise<{ bpmnXml: string; dmnXml: string | null } | null> {
+    if (!this.session.serviceBinding()) {
+      this.notify("Start a package from a service first - File > New File > Package.");
+      return null;
+    }
+    if (this.session.mode() !== "bpmn") {
+      this.notify("Open the BPMN diagram first - a package saves from the diagram.");
+      return null;
+    }
+    const bpmnXml = await this.currentContent();
+    if (bpmnXml === null) return null;
+
+    const form = this.session.formDocument();
+    if (form && !form.serviceId) {
+      this.notify("Select the service this form belongs to before saving the package.");
+      return null;
+    }
+
+    const selection = this.session.deploySelection();
+    const dmn = this.session.dmnDocument();
+    const dmnContent = selection.dmn ? this.session.tabContent(selection.dmn.id) : null;
+    const rawDmn = dmn ? (dmnContent?.trim() ? dmnContent : dmn.xml) : "";
+    return { bpmnXml, dmnXml: rawDmn && rawDmn.trim() ? rawDmn : null };
+  }
+
+  /**
+   * Saves the bound workflow's BPMN + DMN + Form as a package DRAFT, without
+   * publishing. The session remembers the package id and lock version, so a
+   * second save updates that same row instead of littering the history; on
+   * success the session's dirty flags clear, so the toolbar chip flips from
+   * UNSAVED (or dirty DRAFT) to a clean DRAFT.
+   *
+   * @returns true only when the server confirmed the save, so Publish can tell a
+   * completed save from a failed one before promoting the draft.
+   */
+  async saveWorkflowDraft(): Promise<boolean> {
+    if (this.lifecycleBusy()) return false;
+    const bundle = await this.workflowBundle();
+    if (!bundle) return false;
+
+    this.busyAction.set("save");
+    this.packageIssues.set([]);
+    try {
+      const pkg = await firstValueFrom(
+        this.session.saveWorkflowDraft(bundle.bpmnXml, bundle.dmnXml),
+      );
+      this.session.markWorkflowSaved();
+      this.notify(`Package draft saved as ${pkg.packageKey} (${pkg.status}).`);
+      return true;
+    } catch (err) {
+      this.notify(`Could not save the draft: ${describePackageError(err)}`);
+      return false;
+    } finally {
+      this.busyAction.set(null);
+    }
+  }
+
+  /**
+   * Validates and makes the process model live - the single Publish verb.
+   *
+   * <p>For an unbound document it is the existing one-click package flow
+   * (create → validate → publish). For a bound workflow it saves the draft first
+   * when there is nothing saved or edits are pending, so the published artifact is
+   * byte-identical to the screen, then promotes that draft. Validation errors are
+   * not a failed request - they resolve and land in the Problems tab, the same as
+   * a process-model deploy, because that is what the tab is for.</p>
+   */
+  async publishWorkflow(): Promise<void> {
+    if (this.lifecycleBusy()) return;
+
+    if (!this.session.serviceBinding()) {
+      return this.deployProcessModel();
+    }
+
+    // Anything other than a live DRAFT has to be turned into one first: a
+    // package with nothing saved yet does not exist, and a PUBLISHED or RETIRED
+    // one cannot be promoted again (saving it forks a new draft version, which is
+    // what gets published).
+    const current = this.session.workflowPackage();
+    if (!current || current.status !== "DRAFT" || this.session.hasDirtyTab()) {
+      const saved = await this.saveWorkflowDraft();
+      if (!saved) return;
+    }
+
+    this.busyAction.set("publish");
+    this.packageIssues.set([]);
+    try {
+      const result = await firstValueFrom(this.session.publishWorkflow());
+      this.packageIssues.set(this.toIssues(result.report));
+      if (result.published) {
+        this.notify(
+          `Package published: ${result.published.packageKey} v${result.published.version}.`,
+        );
+      } else {
+        this.showProblems();
+        this.notify(
+          `${result.report.errors.length} error(s) block publishing - see the Problems tab.`,
+        );
+      }
+    } catch (err) {
+      this.notify(`Publish failed: ${describePackageError(err)}`);
+    } finally {
+      this.busyAction.set(null);
+    }
+  }
+
   /** Reveals the Problems tab - the destination every deploy failure points at. */
   private showProblems(): void {
     this.panelVisible.set(true);
     this.tabIndex.set(2);
+  }
+
+  /**
+   * Status bar > Start Instance. Asks for an optional business key and starting
+   * variables, then runs `POST /api/v1/custom-workflows/instances` against the
+   * definition the bar already resolved (a published package for a bound
+   * workflow, the last raw deploy for a standalone document).
+   *
+   * <p>Nothing is started if the dialog is dismissed, and a rejected request is
+   * reported rather than swallowed - the engine refuses an unknown or
+   * not-yet-deployed definition outright.</p>
+   */
+  async startInstance(): Promise<void> {
+    const definitionId = this.shell.definitionId();
+    if (definitionId === null) {
+      return this.notify("Deploy the process model first - there is no definition to start.");
+    }
+
+    const form = await firstValueFrom(
+      this.dialog
+        .open(StartInstanceDialogComponent, { width: "480px", autoFocus: false })
+        .afterClosed(),
+    );
+    if (!form) return;
+
+    try {
+      const instance = await firstValueFrom(
+        this.customWorkflow.startInstance({ definitionId, ...form }),
+      );
+      this.notify(`Instance ${instance.instanceKey} started (${instance.status}).`);
+    } catch (err) {
+      this.notify(`Could not start an instance: ${describeError(err)}`);
+    }
   }
 
   /**
@@ -1933,6 +2418,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   onDmnReady(modeler: any): void {
     this.dmnModeler = modeler;
+    // A fresh canvas (cross-kind tab switch, or reopening the editor) always
+    // starts on the manager's default view; put the tab back on the screen it was
+    // left on, the same way its content was restored.
+    this.restoreDmnView();
     if (this.xmlVisible()) {
       void this.refreshXml();
     }
@@ -2249,6 +2738,44 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   /** The dmn-js Manager holds services on the active view, not on itself. */
   private dmnViewer(): any | null {
     return this.dmnModeler?.getActiveViewer?.() ?? null;
+  }
+
+  /**
+   * The DMN manager's currently active view as a tab-storable value, or null
+   * when the DMN editor is not on screen or has not finished importing. Only the
+   * provider type and element id are kept; the view object itself is rebuilt on
+   * every import and not safe to hold on to.
+   */
+  private currentDmnView(): DmnViewState | null {
+    const view = this.dmnModeler?.getActiveView?.();
+    if (!view?.type || !view?.id) return null;
+    return { type: view.type, id: view.id };
+  }
+
+  /**
+   * Reopens the view the active DMN tab was last on.
+   *
+   * <p>A tab can be on the DRD, on a decision table, or on an expression, and
+   * that choice lives in the dmn-js manager rather than in the XML. The manager
+   * remembers it only within one instance, so a recreated canvas (a cross-kind
+   * tab switch) and an explicit re-import both fall back to the diagram unless
+   * the saved view is reopened here.</p>
+   *
+   * <p>Matching is by element id first, then by type, so a view survives edits
+   * that change the decision's name or logic; if neither matches, the manager's
+   * own choice is left untouched rather than forced onto an unrelated view.</p>
+   */
+  private restoreDmnView(): void {
+    if (this.session.mode() !== "dmn" || !this.dmnModeler) return;
+    const tabId = this.session.activeTabId();
+    const saved = tabId === null ? null : this.session.tabDmnView(tabId);
+    if (!saved) return;
+    const views: any[] = this.dmnModeler.getViews?.() ?? [];
+    const view =
+      views.find((candidate) => candidate.type === saved.type && candidate.id === saved.id) ??
+      views.find((candidate) => candidate.type === saved.type);
+    if (!view) return;
+    void this.dmnModeler.open(view);
   }
 
   /**

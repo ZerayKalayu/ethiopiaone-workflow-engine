@@ -1,0 +1,28 @@
+{
+  "components": [
+    {
+      "label": "Text field",
+      "type": "textfield",
+      "layout": {
+        "row": "Row_0yl0eir",
+        "columns": null
+      },
+      "id": "Field_1headkb",
+      "key": "textfield_531yn2"
+    },
+    {
+      "label": "Text area",
+      "type": "textarea",
+      "layout": {
+        "row": "Row_1bja5zu",
+        "columns": null
+      },
+      "id": "Field_0pqa3ua",
+      "key": "textarea_nv6za"
+    }
+  ],
+  "type": "default",
+  "keyed": true,
+  "id": "Form_1y7mkzm",
+  "schemaVersion": 19
+}

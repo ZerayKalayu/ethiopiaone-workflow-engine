@@ -71,6 +71,15 @@ export class BpmnCanvasComponent implements AfterViewInit, OnDestroy {
 
   private modeler: any;
 
+  /**
+   * Suppresses `commandStack.changed` while XML is being imported. An import
+   * resets the command stack, and that reset is bookkeeping rather than a user
+   * edit - forwarding it would mark a brand new diagram dirty the moment it
+   * opens (or a newly activated tab dirty on switch), prompting for unsaved
+   * changes on a document the user never touched.
+   */
+  private importing = true;
+
   ngAfterViewInit(): void {
     this.modeler = new BpmnModeler({
       container: this.canvasEl.nativeElement,
@@ -85,8 +94,21 @@ export class BpmnCanvasComponent implements AfterViewInit, OnDestroy {
       this.selectionChanged.emit(e.newSelection ?? []);
     });
     eventBus.on("commandStack.changed", () => {
-      this.diagramChanged.emit();
+      if (!this.importing) this.diagramChanged.emit();
     });
+
+    // An import (the initial one, or the host's re-import when switching between
+    // two BPMN tabs) resets the command stack; that reset is bookkeeping, not a
+    // user edit. Swallow change events for the duration of every import so a
+    // freshly opened or newly activated diagram is never marked dirty by it.
+    eventBus.on("import.parse.start", () => {
+      this.importing = true;
+    });
+    eventBus.on("import.render.start", () => {
+      this.importing = true;
+    });
+    eventBus.on("import.render.complete", () => this.settleImport());
+    eventBus.on("import.done", () => this.settleImport());
 
     this.modeler
       .importXML(this.initialXml)
@@ -95,15 +117,24 @@ export class BpmnCanvasComponent implements AfterViewInit, OnDestroy {
           console.warn("BPMN import warnings:", result.warnings);
         }
         this.modeler.get("canvas").zoom("fit-viewport");
+        this.importing = false;
         this.modelerReady.emit(this.modeler);
       })
       .catch((err: Error) => {
         console.error("Failed to import BPMN XML", err);
+        this.importing = false;
         this.importError.emit(err.message);
       });
   }
 
   ngOnDestroy(): void {
     this.modeler?.destroy();
+  }
+
+  /** Re-enable change forwarding once the surrounding import settles. */
+  private settleImport(): void {
+    setTimeout(() => {
+      this.importing = false;
+    }, 50);
   }
 }

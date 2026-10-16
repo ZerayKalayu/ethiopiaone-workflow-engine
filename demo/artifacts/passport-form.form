@@ -54,6 +54,60 @@
       "validate": { "required": true }
     },
     {
+      "id": "hasNationalId",
+      "key": "hasNationalId",
+      "type": "checkbox",
+      "label": "National ID attached"
+    },
+    {
+      "id": "hasOldPassport",
+      "key": "hasOldPassport",
+      "type": "checkbox",
+      "label": "Previous/old passport attached"
+    },
+    {
+      "id": "hasDamagedPassport",
+      "key": "hasDamagedPassport",
+      "type": "checkbox",
+      "label": "Damaged passport attached"
+    },
+    {
+      "id": "hasBirthCertificate",
+      "key": "hasBirthCertificate",
+      "type": "checkbox",
+      "label": "Birth certificate attached"
+    },
+    {
+      "id": "hasPoliceLetter",
+      "key": "hasPoliceLetter",
+      "type": "checkbox",
+      "label": "Police letter attached (lost/stolen)"
+    },
+    {
+      "id": "hasLostPrintoutOrKebeleId",
+      "key": "hasLostPrintoutOrKebeleId",
+      "type": "checkbox",
+      "label": "Lost-passport printout or Kebele ID attached"
+    },
+    {
+      "id": "hasCourtLetter",
+      "key": "hasCourtLetter",
+      "type": "checkbox",
+      "label": "Court letter attached (name change)"
+    },
+    {
+      "id": "under18",
+      "key": "under18",
+      "type": "checkbox",
+      "label": "Applicant is under 18"
+    },
+    {
+      "id": "parentPresent",
+      "key": "parentPresent",
+      "type": "checkbox",
+      "label": "Parent present in person (required if under 18)"
+    },
+    {
       "id": "docValid",
       "key": "docValid",
       "type": "checkbox",

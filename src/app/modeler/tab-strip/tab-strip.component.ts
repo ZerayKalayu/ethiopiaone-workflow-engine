@@ -1,7 +1,9 @@
 import { CommonModule } from "@angular/common";
 import { Component, EventEmitter, Input, Output } from "@angular/core";
+import { CdkDragDrop, DragDropModule } from "@angular/cdk/drag-drop";
 import { MatButtonModule } from "@angular/material/button";
 import { MatIconModule } from "@angular/material/icon";
+import { MatMenuModule } from "@angular/material/menu";
 import { MatTooltipModule } from "@angular/material/tooltip";
 
 /** One row of the strip. Identity and state only - the document stays in the session. */
@@ -22,7 +24,7 @@ const KIND_ICON: Record<TabRow["kind"], string> = {
 
 const KIND_LABEL: Record<TabRow["kind"], string> = {
   bpmn: "BPMN diagram",
-  dmn: "DMN decision table",
+  dmn: "DMN diagram",
   form: "Form",
 };
 
@@ -37,16 +39,37 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
  *
  * <p>The strip scrolls horizontally rather than wrapping or shrinking chips, so
  * the names stay readable no matter how many documents are open.</p>
+ *
+ * <p>Chips can be dragged left/right to reorder them, the way Camunda Modeler's
+ * tabs work. The drag is owned by the CDK drop list; this component only reports
+ * the resulting indices and lets the session (the single source of truth for tab
+ * order) apply them, so the order survives the strip re-rendering.</p>
  */
 @Component({
   selector: "app-tab-strip",
   standalone: true,
-  imports: [CommonModule, MatButtonModule, MatIconModule, MatTooltipModule],
+  imports: [
+    CommonModule,
+    DragDropModule,
+    MatButtonModule,
+    MatIconModule,
+    MatMenuModule,
+    MatTooltipModule,
+  ],
   template: `
-    <div class="tab-strip" role="tablist" aria-label="Open documents">
+    <div
+      class="tab-strip"
+      role="tablist"
+      aria-label="Open documents"
+      cdkDropList
+      cdkDropListOrientation="horizontal"
+      (cdkDropListDropped)="onDrop($event)"
+    >
       <div
         class="tab"
         *ngFor="let tab of tabs; trackBy: trackById"
+        cdkDrag
+        [cdkDragData]="tab"
         role="tab"
         [attr.aria-selected]="tab.active"
         [class.tab--active]="tab.active"
@@ -67,6 +90,36 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
           <mat-icon>close</mat-icon>
         </button>
       </div>
+
+      <!--
+        The "+" that opens the New menu, the way Camunda Modeler's tab bar does.
+        It sits just after the last tab (not pinned to the far right), so it
+        travels with the strip and reads as "add another here". It is not a
+        cdkDrag item, so CDK ignores it when computing drop positions.
+      -->
+      <button
+        mat-icon-button
+        class="tab__add"
+        [matMenuTriggerFor]="newTabMenu"
+        matTooltip="Create new..."
+        aria-label="Create new"
+      >
+        <mat-icon>add</mat-icon>
+      </button>
+      <mat-menu #newTabMenu="matMenu">
+        <button mat-menu-item (click)="create.emit('bpmn')">
+          <mat-icon>{{ iconFor("bpmn") }}</mat-icon>
+          <span>{{ labelFor("bpmn") }}</span>
+        </button>
+        <button mat-menu-item (click)="create.emit('dmn')">
+          <mat-icon>{{ iconFor("dmn") }}</mat-icon>
+          <span>{{ labelFor("dmn") }}</span>
+        </button>
+        <button mat-menu-item (click)="create.emit('form')">
+          <mat-icon>{{ iconFor("form") }}</mat-icon>
+          <span>{{ labelFor("form") }}</span>
+        </button>
+      </mat-menu>
     </div>
   `,
   styles: [
@@ -82,6 +135,25 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
         border-bottom: 1px solid #e0e0e0;
         flex: 0 0 auto;
         min-height: 36px;
+      }
+
+      /* The "+" is chrome, not a tab: it sits just after the last tab and
+         scrolls with the strip, matching Camunda Modeler's tab bar. */
+      .tab__add {
+        align-self: center;
+        flex: 0 0 auto;
+        margin: 0 4px;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        line-height: 28px;
+        color: #5f6368;
+      }
+
+      .tab__add mat-icon {
+        font-size: 18px;
+        width: 18px;
+        height: 18px;
       }
 
       .tab-strip::-webkit-scrollbar {
@@ -158,6 +230,31 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
       .tab--active .tab__close {
         opacity: 1;
       }
+
+      /* Drag-to-reorder. The preview is the chip lifted out under the cursor;
+         the placeholder is the gap it leaves behind. CDK animates the other
+         chips sliding into place. */
+      .tab.cdk-drag-preview {
+        box-sizing: border-box;
+        border-radius: 3px;
+        background: #ffffff;
+        color: #1f1f1f;
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+        opacity: 0.95;
+      }
+
+      .tab.cdk-drag-placeholder {
+        opacity: 0.3;
+        background: #d0d0d0;
+      }
+
+      .tab-strip.cdk-drop-list-dragging .tab:not(.cdk-drag-placeholder) {
+        transition: transform 180ms cubic-bezier(0, 0, 0.2, 1);
+      }
+
+      .cdk-drag-animating {
+        transition: transform 180ms cubic-bezier(0, 0, 0.2, 1);
+      }
     `,
   ],
 })
@@ -166,6 +263,10 @@ export class TabStripComponent {
 
   @Output() activate = new EventEmitter<string>();
   @Output() close = new EventEmitter<string>();
+  /** A completed drag: move the tab at `from` to index `to`. */
+  @Output() reorder = new EventEmitter<{ from: number; to: number }>();
+  /** The "+" menu: create a new document of this kind. */
+  @Output() create = new EventEmitter<TabRow["kind"]>();
 
   trackById(_index: number, tab: TabRow): string {
     return tab.id;
@@ -177,6 +278,15 @@ export class TabStripComponent {
 
   labelFor(kind: TabRow["kind"]): string {
     return KIND_LABEL[kind];
+  }
+
+  /**
+   * Reports a finished drag by index. A drop that lands back where it started is
+   * not a reorder, so it is dropped rather than emitted.
+   */
+  onDrop(event: CdkDragDrop<TabRow[]>): void {
+    if (event.previousIndex === event.currentIndex) return;
+    this.reorder.emit({ from: event.previousIndex, to: event.currentIndex });
   }
 
   /**

@@ -6,13 +6,15 @@ import { MatDividerModule } from "@angular/material/divider";
 import { MatIconModule } from "@angular/material/icon";
 import { MatMenuModule } from "@angular/material/menu";
 import { MatTooltipModule } from "@angular/material/tooltip";
+import {
+  BACKEND_BASE_URL as CONFIG_BACKEND_BASE_URL,
+  BACKEND_HEALTH_URL as CONFIG_HEALTH_URL,
+} from "../core/config";
 import { AppShellService, EMPTY_COMMANDS, ModelerMenuCommands } from "../core/services/app-shell.service";
 import { WorkflowFileKind } from "../services/workflow-file-types";
 import { AboutDialogComponent } from "./about-dialog.component";
 
-export const BACKEND_BASE_URL = "http://localhost:8084";
 export const SERVICEFLOW_UI_URL = "http://localhost:4200";
-export const BACKEND_HEALTH_URL = `${BACKEND_BASE_URL}/actuator/health`;
 
 /**
  * The desktop-modeler-style application menu bar: File · Edit · View · Window
@@ -79,11 +81,15 @@ export const BACKEND_HEALTH_URL = `${BACKEND_BASE_URL}/actuator/health`;
         <mat-icon>restore</mat-icon>
         <span>Open Recent</span>
       </button>
+      <button mat-menu-item (click)="cmd().openPackageFromServer()">
+        <mat-icon>cloud_download</mat-icon>
+        <span>Open Package from Server…</span>
+      </button>
       <mat-divider></mat-divider>
 
       <button mat-menu-item (click)="cmd().save()" [disabled]="!editorEnabled()">
         <mat-icon>save</mat-icon>
-        <span>Save File</span>
+        <span>Save</span>
         <kbd>Ctrl+S</kbd>
       </button>
       <button mat-menu-item (click)="cmd().saveAs()" [disabled]="!editorEnabled()">
@@ -145,13 +151,24 @@ export const BACKEND_HEALTH_URL = `${BACKEND_BASE_URL}/actuator/health`;
       </button>
       <mat-divider></mat-divider>
 
-      <button mat-menu-item (click)="cmd().deployProcessModel()" [disabled]="!bpmnMode()">
-        <mat-icon>inventory_2</mat-icon>
-        <span>Deploy Process Model</span>
+      <button mat-menu-item (click)="cmd().publishWorkflow()" [disabled]="!bpmnMode()">
+        <mat-icon>publish</mat-icon>
+        <span>Publish Package</span>
       </button>
-      <button mat-menu-item (click)="cmd().deploy()" [disabled]="!editorEnabled()">
+      <!--
+        Raw engine deploy. Only meaningful for a standalone document: a bound
+        package (File > New File > Package) releases through Publish, which ships the
+        whole package rather than the single artifact, so the entry is hidden
+        rather than offered and refused.
+      -->
+      <button
+        mat-menu-item
+        *ngIf="!shell.bound()"
+        (click)="cmd().deployTest()"
+        [disabled]="!editorEnabled()"
+      >
         <mat-icon>rocket_launch</mat-icon>
-        <span>Deploy to Engine</span>
+        <span>Deploy (test)</span>
       </button>
       <button mat-menu-item (click)="cmd().deployDmn()" [disabled]="!editorEnabled()">
         <mat-icon>account_tree</mat-icon>
@@ -178,13 +195,18 @@ export const BACKEND_HEALTH_URL = `${BACKEND_BASE_URL}/actuator/health`;
     </mat-menu>
 
     <mat-menu #newFileMenu="matMenu">
+      <button mat-menu-item (click)="cmd().newWorkflow()">
+        <mat-icon>dynamic_feed</mat-icon>
+        <span>Package (BPMN + DMN + Form)</span>
+      </button>
+      <mat-divider></mat-divider>
       <button mat-menu-item (click)="cmd().newBpmnFile()">
         <mat-icon>account_tree</mat-icon>
-        <span>BPMN Diagram</span>
+        <span>BPMN diagram</span>
       </button>
       <button mat-menu-item (click)="cmd().newDmnFile()">
         <mat-icon>table_chart</mat-icon>
-        <span>DMN Diagram</span>
+        <span>DMN diagram</span>
       </button>
       <button mat-menu-item (click)="cmd().newFormFile()">
         <mat-icon>dynamic_form</mat-icon>
@@ -353,10 +375,10 @@ export class MenuBarComponent {
   private readonly dialog = inject(MatDialog);
   readonly shell = inject(AppShellService);
 
-  readonly BACKEND_URL = BACKEND_BASE_URL;
+  readonly BACKEND_URL = CONFIG_BACKEND_BASE_URL;
   readonly SERVICEFLOW_URL = SERVICEFLOW_UI_URL;
-  readonly BACKEND_HEALTH_URL = `${BACKEND_BASE_URL}/actuator/health`;
-  readonly BACKEND_API_URL = `${BACKEND_BASE_URL}/api/v1`;
+  readonly BACKEND_HEALTH_URL = CONFIG_HEALTH_URL;
+  readonly BACKEND_API_URL = `${CONFIG_BACKEND_BASE_URL}/api/v1`;
   readonly ATLAS_README_URL =
     "https://github.com/bpmn-io/bpmn-js";
 

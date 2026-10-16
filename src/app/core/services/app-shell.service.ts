@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from "@angular/core";
+import { Injectable, computed, inject, signal } from "@angular/core";
 import { RecentFile, WorkflowFileService } from "../../services/workflow-file.service";
 import { DEFAULT_FILE_FILTER_ID } from "../../services/workflow-file-types";
 import { WorkflowSessionService } from "../../services/workflow-session.service";
@@ -17,11 +17,22 @@ export interface ModelerMenuCommands {
   /** File > New File > Form. */
   newFormFile(): void;
   /**
+   * File > New File > Package: pick a catalog service and open the three artifacts
+   * (BPMN + DMN + Form) it needs, bound to that service as one package.
+   */
+  newWorkflow(): void;
+  /**
    * File > Open File… and the type-specific import entries.
    * @param filterId a {@link FILE_FILTERS} id; omit for the default "All Supported".
    */
   openFile(filterId?: string): Promise<void>;
   openRecent(recent: RecentFile): Promise<void>;
+  /**
+   * File > Open Package from Server…: pick an existing package (Process Model)
+   * and reopen it as an editable session. A PUBLISHED package is edited as a new
+   * draft version, so the live one keeps serving until the next publish.
+   */
+  openPackageFromServer(): void;
   openExample(): void;
   openDmnExample(): void;
   openFormExample(): void;
@@ -35,9 +46,27 @@ export interface ModelerMenuCommands {
   exportSvg(): Promise<void>;
   exportDmnXml(): Promise<void>;
   exportDmnSvg(): Promise<void>;
-  deploy(): void;
-  /** One click: create → validate → publish the BPMN + DMN + Form package. */
-  deployProcessModel(): void;
+  /**
+   * Raw single-artifact engine deploy, offered for an unbound document only
+   * (File > Deploy (test) and the toolbar's overflow menu). A bound workflow
+   * releases through {@link publishWorkflow} instead.
+   */
+  deployTest(): void;
+  /**
+   * Validate and make the process model live. Unbound: create → validate →
+   * publish the package. Bound: save the draft when needed, then promote it.
+   */
+  publishWorkflow(): void;
+  /**
+   * Reveal the Problems tab. The status bar's counter points at it, so the
+   * counts and the findings behind them are one click apart.
+   */
+  openProblems(): void;
+  /**
+   * Open the Start Instance dialog and run one instance of the deployed
+   * definition (POST /api/v1/custom-workflows/instances).
+   */
+  startInstance(): Promise<void>;
   /** Deploy the open form as a DRAFT. */
   deployForm(): void;
   /** Promote the open form to PUBLISHED. */
@@ -98,6 +127,40 @@ export class AppShellService {
   readonly deploying = this.session.deploying;
   readonly fileName = this.session.fileName;
 
+  /**
+   * True when the open documents belong to a bound workflow (File > New >
+   * Workflow). The File menu uses it to hide the raw Deploy (test) entry, which
+   * is only meaningful for a standalone document.
+   */
+  readonly bound = computed(() => this.session.serviceBinding() !== null);
+
+  private readonly _problems = signal<{ errors: number; warnings: number }>({
+    errors: 0,
+    warnings: 0,
+  });
+
+  /**
+   * Live Problems-tab tallies for the status bar. Written by the modeler page
+   * (local BPMN diagnostics + the backend's package findings) so the bar stays
+   * put even though the panel itself lives behind a toggle.
+   */
+  readonly problems = this._problems.asReadonly();
+
+  setProblems(problems: { errors: number; warnings: number }): void {
+    this._problems.set(problems);
+  }
+
+  /**
+   * Which definition may be started. A bound workflow starts its published
+   * package's definition; a standalone document starts the definition its last
+   * raw deploy created. Null until something has actually reached the engine.
+   */
+  readonly definitionId = computed<number | null>(() => {
+    const pkg = this.session.workflowPackage();
+    if (pkg?.definitionId != null) return pkg.definitionId;
+    return this.session.bpmnDocument()?.serverId ?? null;
+  });
+
   /** The filter a plain "Open File…" starts on. */
   readonly defaultOpenFilter = DEFAULT_FILE_FILTER_ID;
 
@@ -108,6 +171,7 @@ export class AppShellService {
 
   unregisterCommands(): void {
     this._commands.set(null);
+    this._problems.set({ errors: 0, warnings: 0 });
   }
 
   async refreshRecents(): Promise<void> {
@@ -120,8 +184,10 @@ export const EMPTY_COMMANDS: ModelerMenuCommands = {
   newBpmnFile: () => {},
   newDmnFile: () => {},
   newFormFile: () => {},
+  newWorkflow: () => {},
   async openFile() {},
   async openRecent() {},
+  openPackageFromServer() {},
   openExample() {},
   openDmnExample() {},
   openFormExample() {},
@@ -132,8 +198,10 @@ export const EMPTY_COMMANDS: ModelerMenuCommands = {
   async exportSvg() {},
   async exportDmnXml() {},
   async exportDmnSvg() {},
-  deploy() {},
-  deployProcessModel() {},
+  deployTest() {},
+  publishWorkflow() {},
+  openProblems() {},
+  async startInstance() {},
   deployForm() {},
   publishForm() {},
   deployDmn() {},

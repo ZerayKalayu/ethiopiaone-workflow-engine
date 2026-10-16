@@ -93,7 +93,7 @@
         <inputEntry id="In_Ren_Exp_5Days_1"><text>"RENEWAL"</text></inputEntry>
         <inputEntry id="In_Ren_Exp_5Days_2"><text>"EXPIRED"</text></inputEntry>
         <inputEntry id="In_Ren_Exp_5Days_3"><text>"5 DAYS"</text></inputEntry>
-        <outputEntry id="Out_Ren_Exp_5Days"><text>20000</text></outputEntry>
+        <outputEntry id="Out_Ren_Exp_5Days"><text>21000</text></outputEntry>
       </rule>
 
       <!-- RENEWAL - PAGE_RUNOUT -->
@@ -113,7 +113,7 @@
         <inputEntry id="In_Ren_PR_5Days_1"><text>"RENEWAL"</text></inputEntry>
         <inputEntry id="In_Ren_PR_5Days_2"><text>"PAGE_RUNOUT"</text></inputEntry>
         <inputEntry id="In_Ren_PR_5Days_3"><text>"5 DAYS"</text></inputEntry>
-        <outputEntry id="Out_Ren_PR_5Days"><text>20000</text></outputEntry>
+        <outputEntry id="Out_Ren_PR_5Days"><text>21000</text></outputEntry>
       </rule>
 
       <!-- RENEWAL - EXPIRED_WITH_CORRECTION -->
@@ -133,7 +133,7 @@
         <inputEntry id="In_Ren_EWC_5Days_1"><text>"RENEWAL"</text></inputEntry>
         <inputEntry id="In_Ren_EWC_5Days_2"><text>"EXPIRED_WITH_CORRECTION"</text></inputEntry>
         <inputEntry id="In_Ren_EWC_5Days_3"><text>"5 DAYS"</text></inputEntry>
-        <outputEntry id="Out_Ren_EWC_5Days"><text>27500</text></outputEntry>
+        <outputEntry id="Out_Ren_EWC_5Days"><text>28875</text></outputEntry>
       </rule>
 
       <!-- RENEWAL - VALID_AND_DAMAGED -->
@@ -153,7 +153,7 @@
         <inputEntry id="In_Ren_VAD_5Days_1"><text>"RENEWAL"</text></inputEntry>
         <inputEntry id="In_Ren_VAD_5Days_2"><text>"VALID_AND_DAMAGED"</text></inputEntry>
         <inputEntry id="In_Ren_VAD_5Days_3"><text>"5 DAYS"</text></inputEntry>
-        <outputEntry id="Out_Ren_VAD_5Days"><text>28000</text></outputEntry>
+        <outputEntry id="Out_Ren_VAD_5Days"><text>29400</text></outputEntry>
       </rule>
 
       <!-- RENEWAL - DAMAGED_WITH_CORRECTION -->
@@ -173,7 +173,7 @@
         <inputEntry id="In_Ren_DWC_5Days_1"><text>"RENEWAL"</text></inputEntry>
         <inputEntry id="In_Ren_DWC_5Days_2"><text>"DAMAGED_WITH_CORRECTION"</text></inputEntry>
         <inputEntry id="In_Ren_DWC_5Days_3"><text>"5 DAYS"</text></inputEntry>
-        <outputEntry id="Out_Ren_DWC_5Days"><text>35500</text></outputEntry>
+        <outputEntry id="Out_Ren_DWC_5Days"><text>37275</text></outputEntry>
       </rule>
 
       <!-- LOST PASSPORT - LOST -->
@@ -193,7 +193,7 @@
         <inputEntry id="In_Lost_5Days_1"><text>"LOST PASSPORT"</text></inputEntry>
         <inputEntry id="In_Lost_5Days_2"><text>"LOST"</text></inputEntry>
         <inputEntry id="In_Lost_5Days_3"><text>"5 DAYS"</text></inputEntry>
-        <outputEntry id="Out_Lost_5Days"><text>28000</text></outputEntry>
+        <outputEntry id="Out_Lost_5Days"><text>29400</text></outputEntry>
       </rule>
 
       <!-- LOST PASSPORT - LOST_WITH_CORRECTION -->

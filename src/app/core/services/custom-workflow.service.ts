@@ -102,6 +102,30 @@ export interface CallableDecisions {
 }
 
 /**
+ * Body for starting one instance (POST /api/v1/custom-workflows/instances).
+ *
+ * `definitionId` is the numeric `custom_wf_definition` row: a bound workflow
+ * reads it off its package (`ProcessModelPackage.definitionId`), a standalone
+ * document off the BPMN's `serverId`.
+ */
+export interface StartInstanceRequest {
+  definitionId: number;
+  /** Optional human/audit correlation id the engine stores on the instance. */
+  businessKey?: string;
+  /** Optional starting variables. An omitted object is sent as `{}` server-side. */
+  variables?: Record<string, unknown>;
+}
+
+/** What the engine answers when a run starts (CustomWorkflowController.startInstance). */
+export interface StartedInstance {
+  instanceKey: string;
+  definitionKey: string;
+  status: string;
+  businessKey: string;
+  variables: Record<string, unknown>;
+}
+
+/**
  * The package row as POST /api/v1/packages returns it: the versioned
  * BPMN + DMN + Form bundle ("Process Model", V45). `status` walks
  * DRAFT → PUBLISHED; only PUBLISHED packages can be routed to.
@@ -113,7 +137,85 @@ export interface ProcessModelPackage {
   version: number;
   status: string;
   definitionId: number | null;
+  /**
+   * The catalog service this package is the one live workflow for (V47). Null
+   * on legacy, unbound packages created before the service was recorded.
+   */
+  serviceCatalogId: string | null;
   publishedAt: string | null;
+  /**
+   * The optimistic-lock counter (V47). The editor sends it back on the next
+   * save; a mismatch means someone else saved first and the write is refused
+   * with a 409 rather than clobbering their work.
+   */
+  lockVersion: number;
+}
+
+/**
+ * One catalog service that already owns a live (DRAFT or PUBLISHED) workflow
+ * (GET /packages/active-services, V47). The New → Workflow dialog reads this to
+ * exclude services that already have one.
+ */
+export interface ActiveService {
+  serviceId: string;
+  packageId: number;
+  packageKey: string;
+  status: string;
+}
+
+/**
+ * One attached DMN graph as `GET /packages/{id}/artifacts` returns it — the XML
+ * an editor reopens, not the runtime projection `GET /custom-workflows/dmn`
+ * gives (which omits `dmnXml`).
+ */
+export interface PackageArtifactsDmn {
+  id: number;
+  dmnKey: string;
+  name?: string;
+  version: number;
+  dmnXml: string;
+  decisionIds: string[];
+}
+
+/**
+ * One attached form as `GET /packages/{id}/artifacts` returns it. `schema` is
+ * plain JSON Schema (same shape as `SaveFormRequest.schema`), so the caller
+ * converts it to a form-js document with `fromJsonSchema` before opening an
+ * editor on it — exactly what `loadServerForm` does for a standalone form.
+ */
+export interface PackageArtifactsForm {
+  id: number;
+  serviceId?: string | null;
+  serviceType?: string | null;
+  formKey?: string | null;
+  title?: string | null;
+  version: number;
+  status: string;
+  schema: Record<string, unknown>;
+  variableMapping: Record<string, string>;
+}
+
+/**
+ * A package plus everything needed to reopen it in the editor
+ * (GET /api/v1/packages/{id}/artifacts): the BPMN XML, the attached DMN graphs
+ * and the attached forms with their payloads.
+ *
+ * This is the authoring round-trip, deliberately not the `PackageDescriptor`
+ * from `POST /{id}/validate` — a reopened package must hand back the exact
+ * documents the modeler last saved, not a runtime summary of them.
+ */
+export interface PackageArtifacts {
+  id: number;
+  packageKey: string;
+  name: string | null;
+  version: number;
+  status: string;
+  definitionId: number | null;
+  serviceCatalogId: string | null;
+  lockVersion: number;
+  bpmnXml: string;
+  dmns: PackageArtifactsDmn[];
+  forms: PackageArtifactsForm[];
 }
 
 /**
@@ -181,6 +283,16 @@ export class CustomWorkflowService {
   /** All deployed definitions (latest row per version). */
   listDefinitions(): Observable<DeployedDefinition[]> {
     return this.http.get<DeployedDefinition[]>(`${this.base}/definitions`);
+  }
+
+  /**
+   * Starts one instance of a deployed definition
+   * (POST /custom-workflows/instances). The engine rejects an unknown
+   * `definitionId` outright, so this can only be offered once the document or
+   * package has been deployed - which is exactly when the status bar enables it.
+   */
+  startInstance(req: StartInstanceRequest): Observable<StartedInstance> {
+    return this.http.post<StartedInstance>(`${this.base}/instances`, req);
   }
 
   /**
@@ -252,6 +364,56 @@ export class CustomWorkflowService {
    */
   createPackage(body: FormData): Observable<ProcessModelPackage> {
     return this.http.post<ProcessModelPackage>(this.packagesBase, body);
+  }
+
+  /**
+   * Saves an existing DRAFT in place (PUT /api/v1/packages/{id}, V47): the same
+   * multipart shape as {@link createPackage} plus an `expectedLockVersion`
+   * param. A stale version is a 409, surfaced by the caller rather than
+   * overwriting another author's save.
+   */
+  updatePackage(id: number, body: FormData): Observable<ProcessModelPackage> {
+    return this.http.put<ProcessModelPackage>(`${this.packagesBase}/${id}`, body);
+  }
+
+  /** The package row itself (metadata only), for reloading a draft (GET /packages/{id}). */
+  getPackage(id: number): Observable<ProcessModelPackage> {
+    return this.http.get<ProcessModelPackage>(`${this.packagesBase}/${id}`);
+  }
+
+  /**
+   * Every package on the server, newest version first within a key
+   * (GET /api/v1/packages) — the list behind File → Open Package from Server….
+   */
+  listPackages(): Observable<ProcessModelPackage[]> {
+    return this.http.get<ProcessModelPackage[]>(this.packagesBase);
+  }
+
+  /**
+   * The BPMN XML, DMN graphs and forms a package was authored from
+   * (GET /api/v1/packages/{id}/artifacts). The read behind reopening a package
+   * for editing; a DRAFT and a PUBLISHED package are read identically.
+   */
+  getPackageArtifacts(id: number): Observable<PackageArtifacts> {
+    return this.http.get<PackageArtifacts>(`${this.packagesBase}/${id}/artifacts`);
+  }
+
+  /**
+   * Forks a new DRAFT version of an existing package
+   * (POST /api/v1/packages/{id}/new-version): the same multipart shape as
+   * {@link createPackage}, minus `packageKey`/`serviceCatalogId` — both are
+   * inherited from the source, and the new row takes the next version for its
+   * key. This is what "save" becomes once a package is no longer a DRAFT, since
+   * {@link updatePackage} refuses a non-DRAFT and a live workflow must never be
+   * edited in place under a running instance.
+   */
+  createPackageVersion(id: number, body: FormData): Observable<ProcessModelPackage> {
+    return this.http.post<ProcessModelPackage>(`${this.packagesBase}/${id}/new-version`, body);
+  }
+
+  /** Every catalog service that already owns a live workflow (GET /packages/active-services). */
+  listActiveServices(): Observable<ActiveService[]> {
+    return this.http.get<ActiveService[]>(`${this.packagesBase}/active-services`);
   }
 
   /** Runs the checks (POST /packages/{id}/validate). Always 200 when the package exists. */

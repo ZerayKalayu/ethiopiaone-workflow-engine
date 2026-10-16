@@ -28,11 +28,13 @@ import {
   FORM_EXAMPLE_NAME,
 } from "../modeler/example-form";
 import { normaliseFormKey } from "../modeler/ethio-extensions";
+import { workflowArtifactNames } from "../modeler/workflow-naming";
 import {
   CustomWorkflowService,
   DeployedDefinition,
   DeployedDmn,
   DeployedForm,
+  PackageArtifacts,
   PackageValidationReport,
   ProcessModelPackage,
   SaveFormRequest,
@@ -51,6 +53,50 @@ import { WorkflowFileKind, withExtension } from "./workflow-file-types";
  */
 export interface ProcessModelDeployResult {
   created: ProcessModelPackage;
+  report: PackageValidationReport;
+  published: ProcessModelPackage | null;
+}
+
+/**
+ * The service a workflow session is bound to. Produced by
+ * {@link WorkflowSessionService.startWorkflow} from a picked service-catalog
+ * entry, it is what makes the three open documents *one* workflow: they share a
+ * service and are saved and published together.
+ */
+export interface WorkflowServiceBinding {
+  /** The `public_service` id the workflow is authored for. */
+  serviceId: string;
+  /** The service name, used for the default artifact names and the UI. */
+  serviceName: string;
+}
+
+/**
+ * The server-side package a workflow session is backed by, once a draft has been
+ * saved. `null` until the first Save Draft; afterwards it carries the id (for the
+ * in-place update) and the optimistic-lock version the next save must present.
+ */
+export interface WorkflowPackageState {
+  id: number;
+  packageKey: string;
+  status: string;
+  lockVersion: number;
+  /**
+   * The engine definition this package's save already deployed
+   * (`ProcessModelPackage.definitionId`, `null` until the first save reaches the
+   * engine). It is what Start Instance targets - publishing does not deploy, so
+   * the id is only as fresh as the last draft save.
+   */
+  definitionId: number | null;
+}
+
+/**
+ * The outcome of publishing a workflow draft: the validator's report and the
+ * PUBLISHED package, or `null` when the report had errors that blocked publish.
+ * Mirrors {@link ProcessModelDeployResult} minus the intermediate DRAFT, since a
+ * package saved by {@link WorkflowSessionService.saveWorkflowDraft} already
+ * exists by the time the publish runs.
+ */
+export interface WorkflowPublishResult {
   report: PackageValidationReport;
   published: ProcessModelPackage | null;
 }
@@ -76,6 +122,25 @@ export interface OpenTab {
    * tab; the live document object is the source of truth while the tab is active.
    */
   content: string | null;
+  /**
+   * Which DMN view the tab was last showing, so returning to it reopens the same
+   * screen instead of the diagram. A DMN tab can be on the DRD, on a decision
+   * table, or on a literal/boxed expression; that choice lives in the dmn-js
+   * manager, which the tab switch tears down. Null until the tab has been seen in
+   * the DMN editor, in which case the manager's own default view is used.
+   */
+  dmnView: DmnViewState | null;
+}
+
+/**
+ * One DMN view a tab can remember. `type` is a dmn-js view provider id
+ * ('drd' | 'decisionTable' | 'literalExpression' | 'boxedExpression') and `id`
+ * the opened element's id. Both are kept because a decision can host either a
+ * decision table or a literal expression under the same decision id.
+ */
+export interface DmnViewState {
+  type: string;
+  id: string;
 }
 
 /** A tab as the strip needs it: identity and state, never the document body. */
@@ -109,6 +174,15 @@ export class WorkflowSessionService {
     new Set<WorkflowFileKind>(),
   );
   private readonly _deploying = signal(false);
+
+  /**
+   * The service this session is bound to (File > New File > Package), or null for a
+   * free-standing document that is not part of a package.
+   */
+  private readonly _serviceBinding = signal<WorkflowServiceBinding | null>(null);
+
+  /** The server package backing this workflow, once a draft has been saved. */
+  private readonly _workflowPackage = signal<WorkflowPackageState | null>(null);
 
   /**
    * The open documents, in tab order, and which one is active. The live
@@ -147,6 +221,10 @@ export class WorkflowSessionService {
   readonly fileName = this._fileName.asReadonly();
   readonly deploying = this._deploying.asReadonly();
   readonly activeTabId = this._activeTabId.asReadonly();
+  /** The service this workflow is bound to, or null when not a package session. */
+  readonly serviceBinding = this._serviceBinding.asReadonly();
+  /** The saved package backing this workflow, or null before the first save. */
+  readonly workflowPackage = this._workflowPackage.asReadonly();
 
   /**
    * The open documents as the tab strip needs them. The active tab's live state
@@ -204,6 +282,19 @@ export class WorkflowSessionService {
     );
   }
 
+  /**
+   * Clears the unsaved-edit state of every open tab after the whole workflow was
+   * persisted to the server as a draft. This is the bound-session counterpart of
+   * the per-file writes: one server save covers the BPMN, the DMN and the form,
+   * so the toolbar's status chip can flip from UNSAVED to DRAFT and stop showing
+   * its dirty marker.
+   */
+  markWorkflowSaved(): void {
+    if (!this.hasDirtyTab()) return;
+    this._dirtyKinds.set(new Set<WorkflowFileKind>());
+    this._tabs.update((tabs) => tabs.map((tab) => ({ ...tab, dirty: false })));
+  }
+
   hasDocument(): boolean {
     return (
       this._bpmnDocument() !== null ||
@@ -249,18 +340,26 @@ export class WorkflowSessionService {
     this.handles.bpmn = null;
     this._mode.set("bpmn");
     this.setFileName("bpmn", withExtension(name, "bpmn"));
-    this.setDirty("bpmn", true);
+    // A brand new document is *unmodified* until the user edits it, so closing it
+    // straight away is silent - the same as a desktop modeler. Edits mark it dirty
+    // through {@link markDirty} / {@link rename}.
+    this.setDirty("bpmn", false);
     return def;
   }
 
-  /** A brand new, unsaved DMN diagram (the equivalent of File > New). */
-  newDmnDocument(name = "Untitled Decision"): DmnDefinition {
+  /**
+   * A brand new, unsaved DMN diagram (the equivalent of File > New).
+   *
+   * <p>The default name is `Decision 1`, the label Camunda Modeler gives the
+   * single decision of a new DRD.</p>
+   */
+  newDmnDocument(name = "Decision 1"): DmnDefinition {
     const decisionId = this.nextDmnId();
     const def = this.createDmnDocument(decisionId, name, buildDefaultDmnXml(decisionId, name));
     this.handles.dmn = null;
     this._mode.set("dmn");
     this.setFileName("dmn", withExtension(name, "dmn"));
-    this.setDirty("dmn", true);
+    this.setDirty("dmn", false);
     return def;
   }
 
@@ -279,8 +378,165 @@ export class WorkflowSessionService {
     this.handles.form = null;
     this._mode.set("form");
     this.setFileName("form", withExtension(name, "form"));
-    this.setDirty("form", true);
+    this.setDirty("form", false);
     return def;
+  }
+
+  /**
+   * Opens a fresh package session bound to one service: a new BPMN, DMN and
+   * Form, all named from the service name, each registered as a tab. This is
+   * File > New File > Package — the "one service, three artifacts" starting point.
+   *
+   * <p>Any existing documents are discarded; the caller confirms unsaved changes
+   * first, exactly as Open File does. The three artifacts carry ids and keys
+   * derived from the service *name* (see {@link workflowArtifactNames}), which
+   * stay stable across later renames — renaming only touches the display and
+   * file names, never the process id, decision id or form key the engine binds
+   * against.</p>
+   */
+  startWorkflow(service: WorkflowServiceBinding): void {
+    this.clear();
+    const names = workflowArtifactNames(service.serviceName);
+
+    const bpmnXml = buildDefaultBpmnXml(names.processId, names.displayName);
+    this.createDocument(names.processId, names.displayName, bpmnXml);
+    this.handles.bpmn = null;
+    this._mode.set("bpmn");
+    this.setFileName("bpmn", `${names.base}-process.bpmn`);
+    this.setDirty("bpmn", false);
+    this.registerActiveTab();
+
+    const dmnXml = buildDefaultDmnXml(names.decisionId, names.displayName);
+    this.createDmnDocument(names.decisionId, names.displayName, dmnXml);
+    this.handles.dmn = null;
+    this._mode.set("dmn");
+    this.setFileName("dmn", `${names.base}-dmn.dmn`);
+    this.setDirty("dmn", false);
+    this.registerActiveTab();
+
+    this.createFormDocument(
+      this.nextFormId(),
+      names.displayName,
+      buildEmptyFormSchema(),
+      names.formKey,
+    );
+    this.handles.form = null;
+    this._mode.set("form");
+    this.setFileName("form", `${names.base}-form.form`);
+    this.setDirty("form", false);
+    this.registerActiveTab();
+
+    // Anchor the form to the same service so a standalone form deploy (which
+    // insists on a service id) works without the author re-picking it.
+    this._formDocument.update((def) =>
+      def ? { ...def, serviceId: service.serviceId } : def,
+    );
+
+    this._serviceBinding.set(service);
+    this._workflowPackage.set(null);
+  }
+
+  /**
+   * Reopens an existing package on the server as a bound, editable session —
+   * File → Open Package from Server…, the counterpart of
+   * {@link startWorkflow}. Where that starts a blank package for a service,
+   * this rebuilds the stored BPMN, DMN and Form as fresh tabs and re-binds the
+   * session to the package they came from, so the author can edit it and Save
+   * writes the same package back.
+   *
+   * <p>The package's own status rides along in `_workflowPackage`, which is what
+   * makes a reopened PUBLISHED package editable at all: a DRAFT saves in place
+   * ({@code PUT /packages/{id}}), whereas a PUBLISHED or RETIRED one forks a new
+   * DRAFT on the next save ({@code POST /packages/{id}/new-version}) and this
+   * session re-adopts that fork, so further saves are in place again.</p>
+   *
+   * <p>The first tab opened is BPMN when the package has one, otherwise DMN,
+   * otherwise Form — matching {@link startWorkflow}'s ordering so the caller's
+   * post-open canvas reload lands on the same kind either way.</p>
+   */
+  adoptPackage(artifacts: PackageArtifacts, serviceName: string): void {
+    this.clear();
+    const base = artifacts.packageKey;
+
+    const processId = extractProcessId(artifacts.bpmnXml) ?? base;
+    this.createDocument(processId, artifacts.name ?? base, artifacts.bpmnXml);
+    this.handles.bpmn = null;
+    this._mode.set("bpmn");
+    this.setFileName("bpmn", `${base}-process.bpmn`);
+    this.setDirty("bpmn", false);
+    this.registerActiveTab();
+
+    const dmn = artifacts.dmns[0];
+    if (dmn) {
+      this.createDmnDocument(
+        extractDmnDecisionId(dmn.dmnXml) ?? dmn.dmnKey,
+        dmn.name ?? artifacts.name ?? base,
+        dmn.dmnXml,
+      );
+      this._dmnDocument.update((def) =>
+        def
+          ? {
+              ...def,
+              dmnKey: dmn.dmnKey,
+              decisionIds: dmn.decisionIds ?? def.decisionIds,
+              version: dmn.version,
+              deployed: true,
+              active: true,
+              lastDeployedVersion: dmn.version,
+              serverId: dmn.id,
+            }
+          : def,
+      );
+      this.handles.dmn = null;
+      this._mode.set("dmn");
+      this.setFileName("dmn", `${base}-dmn.dmn`);
+      this.setDirty("dmn", false);
+      this.registerActiveTab();
+    }
+
+    const form = artifacts.forms[0];
+    if (form) {
+      this.createFormDocument(
+        this.nextFormId(),
+        form.title ?? artifacts.name ?? base,
+        fromJsonSchema((form.schema ?? { type: "object", properties: {} }) as FormJsonSchema),
+        form.formKey ?? undefined,
+      );
+      this._formDocument.update((def) =>
+        def
+          ? {
+              ...def,
+              serverId: form.id,
+              serviceId: form.serviceId ?? undefined,
+              serviceType: form.serviceType ?? undefined,
+              formKey: form.formKey ?? undefined,
+              version: form.version,
+              lastDeployedVersion: form.version,
+              deployed: true,
+              status: form.status as FormDocument["status"],
+            }
+          : def,
+      );
+      this.handles.form = null;
+      this._mode.set("form");
+      this.setFileName("form", `${base}-form.form`);
+      this.setDirty("form", false);
+      this.registerActiveTab();
+    }
+
+    // Same anchor as startWorkflow: `adoptPackage` already carried the stored
+    // service id onto the form above, which is what a standalone form deploy
+    // (which insists on a service id) needs.
+    this._serviceBinding.set(
+      artifacts.serviceCatalogId ? { serviceId: artifacts.serviceCatalogId, serviceName } : null,
+    );
+    this._workflowPackage.set({
+      id: artifacts.id,
+      packageKey: artifacts.packageKey,
+      status: artifacts.status,
+      lockVersion: artifacts.lockVersion,
+      definitionId: artifacts.definitionId,
+    });
   }
 
   /**
@@ -319,12 +575,31 @@ export class WorkflowSessionService {
    */
   adoptFormFile(file: OpenedFile): FormDocument {
     const name = stripFormExtension(file.fileName);
+    // Capture the session's package anchor before the document is replaced: a
+    // `.form` file holds only the form-js schema, so reopening the package's
+    // form from disk would otherwise drop the serviceId/formKey that
+    // adoptPackage set and make the next Save demand a service re-pick. Only
+    // in a bound session - a standalone .form keeps its own name-derived key.
+    const binding = this._serviceBinding();
+    const previous = this._formDocument();
     const def = this.createFormDocument(this.nextFormId(), name, parseFormFile(file.content, name));
+    if (binding) {
+      this._formDocument.update((d) =>
+        d
+          ? {
+              ...d,
+              serviceId: d.serviceId ?? binding.serviceId,
+              serviceType: d.serviceType ?? previous?.serviceType,
+              formKey: previous?.formKey ?? d.formKey,
+            }
+          : d,
+      );
+    }
     this.handles.form = file.handle;
     this._mode.set("form");
     this.setFileName("form", file.fileName);
     this.setDirty("form", false);
-    return def;
+    return this._formDocument() ?? def;
   }
 
   /** Starts a new unsaved document seeded with the worked passport example. */
@@ -334,7 +609,7 @@ export class WorkflowSessionService {
     this.handles.bpmn = null;
     this._mode.set("bpmn");
     this.setFileName("bpmn", `${PASSPORT_EXAMPLE_NAME}.bpmn`);
-    this.setDirty("bpmn", true);
+    this.setDirty("bpmn", false);
     return def;
   }
 
@@ -345,7 +620,7 @@ export class WorkflowSessionService {
     this.handles.dmn = null;
     this._mode.set("dmn");
     this.setFileName("dmn", `${DMN_EXAMPLE_NAME}.dmn`);
-    this.setDirty("dmn", true);
+    this.setDirty("dmn", false);
     return def;
   }
 
@@ -364,7 +639,7 @@ export class WorkflowSessionService {
     this.handles.form = null;
     this._mode.set("form");
     this.setFileName("form", `${FORM_EXAMPLE_NAME}.form`);
-    this.setDirty("form", true);
+    this.setDirty("form", false);
     return def;
   }
 
@@ -427,6 +702,8 @@ export class WorkflowSessionService {
     this._lastActiveByKind.bpmn = undefined;
     this._lastActiveByKind.dmn = undefined;
     this._lastActiveByKind.form = undefined;
+    this._serviceBinding.set(null);
+    this._workflowPackage.set(null);
   }
 
   // --------------------------------------------------------------------- tabs
@@ -472,6 +749,7 @@ export class WorkflowSessionService {
       handle: this.handles[kind] ?? null,
       dirty: this._dirtyKinds().has(kind),
       content: null,
+      dmnView: null,
     };
     this._tabs.set([...this._tabs(), tab]);
     this._activeTabId.set(id);
@@ -520,6 +798,23 @@ export class WorkflowSessionService {
     return this._tabs().find((tab) => tab.id === id)?.content ?? null;
   }
 
+  /**
+   * Records which DMN view a tab was last showing. The caller supplies it,
+   * because only the dmn-js manager that had the document mounted can report its
+   * active view; this is what lets a switch away and back restore the decision
+   * table instead of the diagram.
+   */
+  setTabDmnView(id: string, view: DmnViewState | null): void {
+    this._tabs.update((tabs) =>
+      tabs.map((tab) => (tab.id === id ? { ...tab, dmnView: view } : tab)),
+    );
+  }
+
+  /** The DMN view a tab was last on, or null if it was never seen in the DMN editor. */
+  tabDmnView(id: string): DmnViewState | null {
+    return this._tabs().find((tab) => tab.id === id)?.dmnView ?? null;
+  }
+
   /** Copies the live editing state of the active tab back into its entry. */
   snapshotActiveTab(): void {
     const id = this._activeTabId();
@@ -546,7 +841,7 @@ export class WorkflowSessionService {
 
   /** Loads a stored tab into the live signals, so the editors re-import it. */
   private loadTab(tab: OpenTab): void {
-    this.setDocumentForKind(tab.kind, tab.document);
+    this.setDocumentForKind(tab.kind, this.documentWithCapturedContent(tab));
     this.handles[tab.kind] = tab.handle;
     this.names[tab.kind] = tab.fileName;
     this._mode.set(tab.kind);
@@ -557,6 +852,32 @@ export class WorkflowSessionService {
     this._dirtyKinds.set(new Set<WorkflowFileKind>(tab.dirty ? [tab.kind] : []));
     this._activeTabId.set(tab.id);
     this._lastActiveByKind[tab.kind] = tab.id;
+  }
+
+  /**
+   * The document a tab should put back on screen, with any captured edits folded
+   * back into its XML.
+   *
+   * <p>A BPMN/DMN editor holds its edits in the mounted editor and never writes
+   * them back to the document, so a tab's stored `document.xml` is only as fresh
+   * as the last time it was opened or saved; `content` is what the user actually
+   * left on the canvas. Re-importing the bare document is what loses edits on a
+   * cross-kind switch (DMN -> form -> DMN): that path recreates the canvas from
+   * the live document rather than re-importing the tab, so unless the content is
+   * folded in here the diagram comes back as it was first opened - for a new DMN,
+   * the untouched default table with its `"value1"`/`"result1"` rule.</p>
+   *
+   * <p>A form needs no such repair: its editor writes every change straight back
+   * to the session schema, so `document` is already current.</p>
+   */
+  private documentWithCapturedContent(
+    tab: OpenTab,
+  ): BpmnDefinition | DmnDefinition | FormDocument {
+    const content = tab.content;
+    if (!content) return tab.document;
+    if (tab.kind === "bpmn") return { ...(tab.document as BpmnDefinition), xml: content };
+    if (tab.kind === "dmn") return { ...(tab.document as DmnDefinition), xml: content };
+    return tab.document;
   }
 
   /**
@@ -604,6 +925,29 @@ export class WorkflowSessionService {
       return;
     }
     this.loadTab(remaining[Math.min(index, remaining.length - 1)]);
+  }
+
+  /**
+   * Reorders the open tabs by moving the one at `from` to sit at `to`, the strip's
+   * drag-to-reorder. Purely presentational: order affects only the strip, not the
+   * per-kind live signals or the MRU map, because those are keyed by id and the
+   * active document is not changed by a reorder.
+   */
+  moveTab(from: number, to: number): void {
+    const tabs = this._tabs();
+    if (
+      from === to ||
+      from < 0 ||
+      to < 0 ||
+      from >= tabs.length ||
+      to >= tabs.length
+    ) {
+      return;
+    }
+    const next = tabs.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    this._tabs.set(next);
   }
 
   /** Whether one tab has unsaved edits, for the close prompt. */
@@ -1001,45 +1345,12 @@ return this.saveAsForm(content);
    * caller can show the findings rather than an error toast.</p>
    */
   deployProcessModel(bpmnXml: string, dmnXml?: string | null): Observable<ProcessModelDeployResult> {
-    const bpmn = this._bpmnDocument();
-    if (!bpmn) return throwError(() => new Error("No BPMN document is open"));
-    if (!bpmnXml || !bpmnXml.trim()) {
-      return throwError(() => new Error("The diagram is empty - draw a process first"));
+    let body: FormData;
+    try {
+      body = this.buildPackageBody(bpmnXml, dmnXml);
+    } catch (error) {
+      return throwError(() => error as Error);
     }
-
-    const body = new FormData();
-    body.append("bpmn", new Blob([bpmnXml], { type: "application/xml" }), `${bpmn.processId || "process"}.bpmn`);
-    // DMN is optional: attach a decision graph only when one was supplied.
-    if (dmnXml && dmnXml.trim()) {
-      body.append("dmn", new Blob([dmnXml], { type: "application/xml" }), "decision.dmn");
-    }
-
-    const form = this._formDocument();
-    if (form) {
-      if (!form.serviceId) {
-        return throwError(
-          () => new Error("Select the service this form belongs to before deploying the process model"),
-        );
-      }
-      const jsonSchema = toJsonSchema(form.schema);
-      const draft = {
-        serviceId: form.serviceId,
-        ...(form.serviceType ? { serviceType: form.serviceType } : {}),
-        title: form.name,
-        // The key the diagram's user task references; without it the package
-        // validator cannot resolve <ethio:formDefinition formKey> and the
-        // tasklist's by-key lookup would 404 after publish.
-        ...(form.formKey ? { formKey: form.formKey } : {}),
-        schema: jsonSchema,
-        // Identity mapping, same rule as the standalone form deploy: each
-        // field feeds the process variable of the same name.
-        variableMapping: Object.fromEntries(fieldKeys(jsonSchema).map((key) => [key, key])),
-      };
-      body.append("form", new Blob([JSON.stringify(draft)], { type: "application/json" }), "form.json");
-    }
-
-    body.append("packageKey", bpmn.processId);
-    body.append("name", bpmn.name || bpmn.processId);
 
     this._deploying.set(true);
     return this.engine.createPackage(body).pipe(
@@ -1056,6 +1367,175 @@ return this.saveAsForm(content);
       ),
       tap({ finalize: () => this._deploying.set(false) }),
     );
+  }
+
+  /**
+   * Saves the bound package, without publishing. The write depends on the
+   * package's own status:
+   *
+   * - **nothing saved yet** — POST creates a DRAFT and the session remembers its
+   *   id and lock version;
+   * - **DRAFT** — PUT that same row in place, bumping the lock, so repeated
+   *   edits do not litter the version history with a draft per save;
+   * - **PUBLISHED or RETIRED** (a package reopened with File → Open Package from
+   *   Server…) — POST forks a *new* DRAFT at the next version and the session
+   *   adopts it. A live workflow can never be edited in place under a running
+   *   instance; the fork is the next version, and publishing it later retires
+   *   the incumbent in one transaction.
+   *
+   * Publishing stays a separate, deliberate step ({@link publishWorkflow}).
+   */
+  saveWorkflowDraft(
+    bpmnXml: string,
+    dmnXml?: string | null,
+  ): Observable<WorkflowPackageState> {
+    if (!this._serviceBinding()) {
+      return throwError(
+        () => new Error("Start a package from a service before saving a draft"),
+      );
+    }
+
+    let body: FormData;
+    try {
+      body = this.buildPackageBody(bpmnXml, dmnXml);
+    } catch (error) {
+      return throwError(() => error as Error);
+    }
+
+    const current = this._workflowPackage();
+    this._deploying.set(true);
+    const request$ = current
+      ? current.status === "DRAFT"
+        ? this.engine.updatePackage(
+            current.id,
+            this.withExpectedLock(body, current.lockVersion),
+          )
+        : this.engine.createPackageVersion(current.id, body)
+      : this.engine.createPackage(body);
+
+    return request$.pipe(
+      map((pkg) => ({
+        id: pkg.id,
+        packageKey: pkg.packageKey,
+        status: pkg.status,
+        lockVersion: pkg.lockVersion,
+        definitionId: pkg.definitionId ?? null,
+      })),
+      tap({
+        next: (state) => this._workflowPackage.set(state),
+        finalize: () => this._deploying.set(false),
+      }),
+    );
+  }
+
+  /**
+   * Validates and publishes the bound draft package. Validation runs first so a
+   * publish the backend would reject never retires the current live version;
+   * when the report has errors nothing is published and the report is returned
+   * for the caller to show (the observable resolves, it does not reject).
+   */
+  publishWorkflow(): Observable<WorkflowPublishResult> {
+    const current = this._workflowPackage();
+    if (!current) {
+      return throwError(
+        () => new Error("Save the package draft before publishing"),
+      );
+    }
+
+    this._deploying.set(true);
+    return this.engine.validatePackage(current.id).pipe(
+      switchMap((report) =>
+        report.errors.length > 0
+          ? of({ report, published: null })
+          : this.engine.publishPackage(current.id).pipe(
+              tap((published) =>
+                this._workflowPackage.update((state) =>
+                  state
+                    ? {
+                        ...state,
+                        status: published.status,
+                        lockVersion: published.lockVersion,
+                        definitionId: published.definitionId ?? state.definitionId,
+                      }
+                    : state,
+                ),
+              ),
+              map((published) => ({ report, published })),
+            ),
+      ),
+      tap({ finalize: () => this._deploying.set(false) }),
+    );
+  }
+
+  /**
+   * Assembles the multipart body a package create/update sends: the BPMN, the
+   * optional DMN, the optional form, the package identity, and — when the
+   * session is bound to a service — the service id that makes this the service's
+   * one live workflow. Shared by {@link deployProcessModel} and
+   * {@link saveWorkflowDraft} so both ship an identical bundle. Throws when a
+   * prerequisite is missing; callers surface that through their error channel.
+   */
+  private buildPackageBody(bpmnXml: string, dmnXml?: string | null): FormData {
+    const bpmn = this._bpmnDocument();
+    if (!bpmn) throw new Error("No BPMN document is open");
+    if (!bpmnXml || !bpmnXml.trim()) {
+      throw new Error("The diagram is empty - draw a process first");
+    }
+
+    const body = new FormData();
+    body.append(
+      "bpmn",
+      new Blob([bpmnXml], { type: "application/xml" }),
+      `${bpmn.processId || "process"}.bpmn`,
+    );
+    // DMN is optional: attach a decision graph only when one was supplied.
+    if (dmnXml && dmnXml.trim()) {
+      body.append("dmn", new Blob([dmnXml], { type: "application/xml" }), "decision.dmn");
+    }
+
+    const form = this._formDocument();
+    if (form) {
+      if (!form.serviceId) {
+        throw new Error(
+          "Select the service this form belongs to before deploying the process model",
+        );
+      }
+      const jsonSchema = toJsonSchema(form.schema);
+      const draft = {
+        serviceId: form.serviceId,
+        ...(form.serviceType ? { serviceType: form.serviceType } : {}),
+        title: form.name,
+        // The key the diagram's user task references; without it the package
+        // validator cannot resolve <ethio:formDefinition formKey> and the
+        // tasklist's by-key lookup would 404 after publish.
+        ...(form.formKey ? { formKey: form.formKey } : {}),
+        schema: jsonSchema,
+        // Identity mapping, same rule as the standalone form deploy: each
+        // field feeds the process variable of the same name.
+        variableMapping: Object.fromEntries(fieldKeys(jsonSchema).map((key) => [key, key])),
+      };
+      body.append(
+        "form",
+        new Blob([JSON.stringify(draft)], { type: "application/json" }),
+        "form.json",
+      );
+    }
+
+    body.append("packageKey", bpmn.processId);
+    body.append("name", bpmn.name || bpmn.processId);
+
+    // Bind the package to the service this workflow was created for. This is
+    // what enforces "one package = one service" server-side (V47).
+    const binding = this._serviceBinding();
+    if (binding) body.append("serviceCatalogId", binding.serviceId);
+
+    return body;
+  }
+
+  /** A copy of `body` with the optimistic-lock guard the PUT expects. */
+  private withExpectedLock(body: FormData, lockVersion: number): FormData {
+    body.append("expectedLockVersion", String(lockVersion));
+    return body;
   }
 
   /**
@@ -1396,14 +1876,23 @@ export function parseFormFile(content: string, fileName: string): FormJsSchema {
 }
 
 /**
- * Build default DMN XML for a new decision table. Valid DMN 1.3: a
- * `dmn:decision` with a nested `dmn:decisionTable` and the OMG 20191111
- * namespace (this is what dmn-moddle registers; the older
+ * Build default DMN XML for a new decision. Valid DMN 1.3: a single
+ * `dmn:decision` with a nested `dmn:decisionTable` holding one empty rule, and
+ * the OMG 20191111 namespace (this is what dmn-moddle registers; the older
  * `.../20191101/dmn.xsd` namespace fails to parse).
+ *
+ * <p>The `dmndi:DMNDI` block is what makes this open as a **DRD** rather than a
+ * decision table: dmn-js only opens the diagram view when the Definitions
+ * carries DI, and otherwise falls back to the table (see the note in
+ * `dmn-canvas.component.ts`). The layout is the single decision box Camunda
+ * Modeler's new DRD shows.</p>
  */
 export function buildDefaultDmnXml(decisionId: string, name: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:di="http://www.omg.org/spec/DMN/20180521/DI/"
              id="Definitions_${decisionId}"
              name="${name}"
              namespace="https://ethiopiaone.io/dmn">
@@ -1415,12 +1904,20 @@ export function buildDefaultDmnXml(decisionId: string, name: string): string {
         </inputExpression>
       </input>
       <output id="${decisionId}_Output1" name="Output" typeRef="string"/>
+      <!-- One empty rule, matching a new decision table's starting row. -->
       <rule id="${decisionId}_Rule1">
-        <inputEntry id="${decisionId}_Entry1_1"><text>"value1"</text></inputEntry>
-        <outputEntry id="${decisionId}_Out1_1"><text>"result1"</text></outputEntry>
+        <inputEntry id="${decisionId}_Entry1_1"><text></text></inputEntry>
+        <outputEntry id="${decisionId}_Out1_1"><text></text></outputEntry>
       </rule>
     </decisionTable>
   </decision>
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_${decisionId}">
+      <dmndi:DMNShape id="${decisionId}_Shape" dmnElementRef="${decisionId}">
+        <dc:Bounds height="80" width="180" x="160" y="80"/>
+      </dmndi:DMNShape>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
 </definitions>`;
 }
 

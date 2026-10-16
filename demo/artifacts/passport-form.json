@@ -9,6 +9,15 @@
       "applicationType": { "type": "string", "title": "Application type", "x-form-js-type": "select", "enum": ["NEW PASSPORT", "RENEWAL", "LOST PASSPORT"] },
       "reason": { "type": "string", "title": "Reason", "x-form-js-type": "select", "enum": ["-", "EXPIRED", "PAGE_RUNOUT", "EXPIRED_WITH_CORRECTION", "VALID_AND_DAMAGED", "DAMAGED_WITH_CORRECTION", "LOST", "LOST_WITH_CORRECTION"] },
       "processingOption": { "type": "string", "title": "Processing option", "x-form-js-type": "select", "enum": ["NORMAL", "2 DAYS", "5 DAYS"] },
+      "hasNationalId": { "type": "boolean", "title": "National ID attached", "x-form-js-type": "checkbox" },
+      "hasOldPassport": { "type": "boolean", "title": "Previous/old passport attached", "x-form-js-type": "checkbox" },
+      "hasDamagedPassport": { "type": "boolean", "title": "Damaged passport attached", "x-form-js-type": "checkbox" },
+      "hasBirthCertificate": { "type": "boolean", "title": "Birth certificate attached", "x-form-js-type": "checkbox" },
+      "hasPoliceLetter": { "type": "boolean", "title": "Police letter attached (lost/stolen)", "x-form-js-type": "checkbox" },
+      "hasLostPrintoutOrKebeleId": { "type": "boolean", "title": "Lost-passport printout or Kebele ID attached", "x-form-js-type": "checkbox" },
+      "hasCourtLetter": { "type": "boolean", "title": "Court letter attached (name change)", "x-form-js-type": "checkbox" },
+      "under18": { "type": "boolean", "title": "Applicant is under 18", "x-form-js-type": "checkbox" },
+      "parentPresent": { "type": "boolean", "title": "Parent present in person (required if under 18)", "x-form-js-type": "checkbox" },
       "docValid": { "type": "boolean", "title": "Supporting documents valid", "x-form-js-type": "checkbox" }
     },
     "required": ["fullName", "applicationType", "reason", "processingOption"]
@@ -18,6 +27,15 @@
     "applicationType": "applicationType",
     "reason": "reason",
     "processingOption": "processingOption",
+    "hasNationalId": "hasNationalId",
+    "hasOldPassport": "hasOldPassport",
+    "hasDamagedPassport": "hasDamagedPassport",
+    "hasBirthCertificate": "hasBirthCertificate",
+    "hasPoliceLetter": "hasPoliceLetter",
+    "hasLostPrintoutOrKebeleId": "hasLostPrintoutOrKebeleId",
+    "hasCourtLetter": "hasCourtLetter",
+    "under18": "under18",
+    "parentPresent": "parentPresent",
     "docValid": "docValid"
   }
 }
