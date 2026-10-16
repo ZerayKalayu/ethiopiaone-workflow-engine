@@ -1,5 +1,5 @@
 import { CommonModule } from "@angular/common";
-import { Component, inject } from "@angular/core";
+import { Component, inject, isDevMode } from "@angular/core";
 import { MatButtonModule } from "@angular/material/button";
 import { MatDialog, MatDialogModule } from "@angular/material/dialog";
 import { MatDividerModule } from "@angular/material/divider";
@@ -14,7 +14,7 @@ import { AppShellService, EMPTY_COMMANDS, ModelerMenuCommands } from "../core/se
 import { WorkflowFileKind } from "../services/workflow-file-types";
 import { AboutDialogComponent } from "./about-dialog.component";
 
-export const SERVICEFLOW_UI_URL = "http://localhost:4200";
+export const SERVICEFLOW_UI_URL = isDevMode() ? "http://localhost:4200" : "/";
 
 /**
  * The desktop-modeler-style application menu bar: File · Edit · View · Window

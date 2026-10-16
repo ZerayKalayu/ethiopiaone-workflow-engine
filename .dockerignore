@@ -1,0 +1,16 @@
+node_modules
+dist
+.angular
+.git
+*.log
+build_output.txt
+build.log
+serve.log
+.e2e-serve.log
+serve.err.log
+.e2e-scratch
+zz-render-probe.cjs
+zz-render-probe.mjs
+opencode.json
+Dockerfile
+.dockerignore

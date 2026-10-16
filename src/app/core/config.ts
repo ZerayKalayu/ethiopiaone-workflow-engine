@@ -5,7 +5,7 @@
  * Deploy, the read-only deployed-definitions list, and package save/publish,
  * all served by the custom workflow engine REST API (/api/v1/custom-workflows/**).
  */
-export const BACKEND_BASE_URL = "http://localhost:8084";
+export const BACKEND_BASE_URL = "";
 export const API_BASE_URL = `${BACKEND_BASE_URL}/api/v1`;
 
 /** Unauthenticated actuator probe used by the status bar's connection dot. */
