@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/"
+             xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+             xmlns:di="http://www.omg.org/spec/DMN/20180521/DI/"
+             id="VehicleRegistrationFee_Definitions"
+             name="Vehicle Registration Fee"
+             namespace="http://ics.gov.et/dmn/vehicle-registration"
+             exporter="Camunda Modeler"
+             exporterVersion="5.0.0">
+
+  <inputData id="InputData_VehicleType" name="Vehicle Type">
+    <variable id="Var_VehicleType" name="vehicleType" typeRef="string"/>
+  </inputData>
+
+  <decision id="Decision_VehicleFee" name="Determine Registration Fee">
+    <variable id="Var_VehicleFee" name="registrationFee" typeRef="number"/>
+
+    <informationRequirement id="InfoReq_VehicleType">
+      <requiredInput href="#InputData_VehicleType"/>
+    </informationRequirement>
+
+    <decisionTable id="DecisionTable_VehicleFee" hitPolicy="UNIQUE">
+      <input id="Input_VehicleType" label="Vehicle Type">
+        <inputExpression id="InputExpr_VehicleType" typeRef="string">
+          <text>vehicleType</text>
+        </inputExpression>
+      </input>
+
+      <output id="Output_RegistrationFee" label="Registration Fee (ETB)" name="registrationFee" typeRef="number"/>
+
+      <rule id="Rule_Motorcycle">
+        <inputEntry id="In_Motorcycle"><text>"MOTORCYCLE"</text></inputEntry>
+        <outputEntry id="Out_Motorcycle"><text>1500</text></outputEntry>
+      </rule>
+      <rule id="Rule_Car">
+        <inputEntry id="In_Car"><text>"CAR"</text></inputEntry>
+        <outputEntry id="Out_Car"><text>2500</text></outputEntry>
+      </rule>
+      <rule id="Rule_Truck">
+        <inputEntry id="In_Truck"><text>"TRUCK"</text></inputEntry>
+        <outputEntry id="Out_Truck"><text>4000</text></outputEntry>
+      </rule>
+      <rule id="Rule_Bus">
+        <inputEntry id="In_Bus"><text>"BUS"</text></inputEntry>
+        <outputEntry id="Out_Bus"><text>3500</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiagram_1">
+      <dmndi:DMNShape id="Shape_Decision_VehicleFee" dmnElementRef="Decision_VehicleFee">
+        <dc:Bounds height="80" width="180" x="400" y="200"/>
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="Shape_Input_VehicleType" dmnElementRef="InputData_VehicleType">
+        <dc:Bounds height="45" width="125" x="100" y="200"/>
+      </dmndi:DMNShape>
+      <dmndi:DMNEdge id="Edge_VehicleType" dmnElementRef="InfoReq_VehicleType">
+        <di:waypoint x="225" y="222"/>
+        <di:waypoint x="400" y="240"/>
+      </dmndi:DMNEdge>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
+</definitions>
