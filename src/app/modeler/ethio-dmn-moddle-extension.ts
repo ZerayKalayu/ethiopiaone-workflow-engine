@@ -51,6 +51,14 @@ export const ETHIO_DMN_MODDLE_EXTENSION = {
         { name: "decisionRef", isAttr: true, type: "String" },
       ],
     },
+{
+  name: "DecisionBinding",
+  superClass: ["Element"],
+  properties: [
+    { name: "formKey", isAttr: true, type: "String" },
+  ],
+},
+
     {
       name: "EthiopiaHitPolicy",
       properties: [

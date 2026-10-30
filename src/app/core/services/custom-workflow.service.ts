@@ -90,6 +90,7 @@ export interface DeployedDmn {
   namespace?: string;
   version: number;
   active: boolean;
+  status?: string;
   /** The decision ids a `<businessRuleTask>` may call in this graph. */
   decisionIds: string[];
   deployedAt?: string;
@@ -245,6 +246,16 @@ export interface CatalogServiceOption {
   code: string;
   name: string;
   bpmnProcessId?: string | null;
+  orgId?: string | null;
+}
+
+/** A service type (sub-product) of a catalog service, as GET /api/v1/catalog/service-types returns it. */
+export interface ServiceTypeOption {
+  id?: string;
+  serviceId?: string;
+  typeCode: string;
+  displayName: string;
+  active?: boolean;
 }
 
 /** A service→package binding as POST /packages/{id}/service-binding returns it. */
@@ -433,6 +444,14 @@ export class CustomWorkflowService {
    */
   listCatalogServices(): Observable<CatalogServiceOption[]> {
     return this.http.get<CatalogServiceOption[]>(`${API_BASE_URL}/catalog/services`);
+  }
+
+  /** Service types (with display names) for one catalog service (GET /api/v1/catalog/service-types?serviceId=…). */
+  listServiceTypes(serviceId: string): Observable<ServiceTypeOption[]> {
+    return this.http.get<ServiceTypeOption[]>(
+      `${API_BASE_URL}/catalog/service-types`,
+      { params: { serviceId } },
+    );
   }
 
   /**

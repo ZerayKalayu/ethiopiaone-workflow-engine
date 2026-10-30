@@ -672,6 +672,31 @@ export class WorkflowSessionService {
     this.setDirty("form", true);
   }
 
+  /**
+   * Renames an open tab. Active tabs delegate to the document rename so the
+   * toolbar/header stay in sync; inactive tabs update their stored snapshot and
+   * are marked dirty.
+   */
+  renameTab(tabId: string, name: string): void {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const tabs = this._tabs();
+    const index = tabs.findIndex((t) => t.id === tabId);
+    if (index < 0) return;
+    const tab = tabs[index];
+    if (tab.id === this._activeTabId()) {
+      // Active tab: rename the live document.
+      if (tab.kind === "bpmn") this.rename(trimmed);
+      else if (tab.kind === "dmn") this.renameDmn(trimmed);
+      else this.renameForm(trimmed);
+      return;
+    }
+    const updated = { ...tab, document: { ...(tab.document as any), name: trimmed }, dirty: true };
+    const next = [...tabs];
+    next[index] = updated;
+    this._tabs.set(next);
+  }
+
   markDirty(): void {
     this.setDirty("bpmn", true);
   }
@@ -1087,6 +1112,38 @@ export class WorkflowSessionService {
       if (saved) written.push(saved.fileName);
     }
     return written;
+  }
+
+  /** Validate form before publishing/deploying. */
+  validateFormForPublish(): { valid: boolean; errors: string[] } {
+    const def = this._formDocument();
+    if (!def) return { valid: false, errors: ["No form is open"] };
+    const errors: string[] = [];
+    if (!def.formKey || !def.formKey.trim()) {
+      errors.push("Form key is required");
+    }
+    if (!def.serviceId) {
+      errors.push("Select the service this form belongs to before saving");
+    }
+    if (!def.serviceType) {
+      errors.push("Select a service type before saving");
+    }
+    // Check for empty labels and assign default label (the component key) when missing
+    const walk = (comps: any[]) => {
+      if (!Array.isArray(comps)) return;
+      for (const c of comps) {
+        if (!c || typeof c !== "object") continue;
+        if (Array.isArray(c.components)) walk(c.components);
+        if (c.key) {
+          if (!c.label || String(c.label).trim() === "") {
+            // Assign the key as the default label so the form can save
+            c.label = c.key;
+          }
+        }
+      }
+    };
+    walk(def.schema?.components || []);
+    return { valid: errors.length === 0, errors };
   }
 
   /** Saves the current BPMN document to its backing handle (or Save As). */
@@ -1653,6 +1710,7 @@ return this.saveAsForm(content);
       version: deployed.version,
       deployed: true,
       active: deployed.active,
+      status: deployed.status,
       lastDeployedVersion: deployed.version,
       serverId: deployed.id,
       updatedAt: new Date().toISOString(),

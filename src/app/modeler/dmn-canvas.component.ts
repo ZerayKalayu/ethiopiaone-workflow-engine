@@ -75,12 +75,19 @@ export class DmnCanvasComponent implements AfterViewInit, OnDestroy {
   /** Fired whenever the diagram is mutated (add/move/delete/edit label, ...). */
   @Output() diagramChanged = new EventEmitter<void>();
 
+  /** Fired when an input/output column header is clicked (edit button). */
+  @Output() columnSelected = new EventEmitter<any>();
+
   @Output() importError = new EventEmitter<string>();
 
   private modeler: any;
 
   /** Suppresses render-time change events during (re)imports and view switches. */
   private importing = true;
+
+  /** The viewer whose eventBus we are currently bound to (for unbind on switch). */
+  private boundViewer: any = null;
+  private boundHandlers: { event: string; fn: (...args: any[]) => void }[] = [];
 
   ngAfterViewInit(): void {
     this.modeler = new DmnModeler({
@@ -91,20 +98,11 @@ export class DmnCanvasComponent implements AfterViewInit, OnDestroy {
       keyboard: { bindTo: window },
     });
 
-    // The dmn-js Manager is not a diagram-js instance, so it has no `get()`.
-    // It lazily creates one viewer per view type (DRD / decision table /
-    // literal expression / boxed expression); hook each viewer's own
-    // eventBus as soon as it first comes into existence.
-    this.modeler.on("viewer.created", ({ viewer }: any) => {
-      if (!viewer?.get) return;
-      const bus = viewer.get("eventBus");
-      bus.on("selection.changed", (e: any) => {
-        this.selectionChanged.emit(e?.newSelection ?? e?.selection ?? []);
-      });
-      bus.on("elements.changed", () => {
-        if (!this.importing) this.diagramChanged.emit();
-      });
-    });
+    // Re-bind whenever a new viewer comes into existence or the active view
+    // changes (DRD <-> decision table <-> expressions are separate viewers,
+    // each with its own eventBus). Unbind from the previous viewer first.
+    this.modeler.on("viewer.created", () => this.bindActiveViewer());
+    this.modeler.on("views.changed", () => this.bindActiveViewer());
 
     // Render/import fires `elements.changed` for bookkeeping too; those
     // are not user edits, so swallow them until the view settles.
@@ -125,6 +123,8 @@ export class DmnCanvasComponent implements AfterViewInit, OnDestroy {
         }
         this.fitDrdIfPossible();
         this.importing = false;
+        // Bind to the now-active viewer and notify parent.
+        this.bindActiveViewer();
         this.modelerReady.emit(this.modeler);
       })
       .catch((err: Error) => {
@@ -135,7 +135,64 @@ export class DmnCanvasComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.unbindActiveViewer();
     this.modeler?.destroy();
+  }
+
+  /** Bind to the active viewer's eventBus, unbinding from the previous one first. */
+  private bindActiveViewer(): void {
+    const viewer = this.modeler?.getActiveViewer?.();
+    if (!viewer || !viewer.get) return;
+    if (viewer === this.boundViewer) return;
+
+    this.unbindActiveViewer();
+
+    const bus = viewer.get("eventBus");
+    if (!bus) return;
+
+    const onSelection = (e: any) => {
+      this.selectionChanged.emit(e?.newSelection ?? e?.selection ?? []);
+    };
+    const onElementsChanged = () => {
+      if (!this.importing) this.diagramChanged.emit();
+    };
+    const onInputEdit = (e: any) => {
+      const clause = e?.input ?? null;
+      console.log("[DMN header click] event: input.edit, element id:", clause?.id ?? clause?.businessObject?.id, "businessObject.$type:", clause?.$type ?? clause?.businessObject?.$type);
+      this.columnSelected.emit(clause);
+    };
+    const onOutputEdit = (e: any) => {
+      const clause = e?.output ?? null;
+      console.log("[DMN header click] event: output.edit, element id:", clause?.id ?? clause?.businessObject?.id, "businessObject.$type:", clause?.$type ?? clause?.businessObject?.$type);
+      this.columnSelected.emit(clause);
+    };
+
+    bus.on("selection.changed", onSelection);
+    bus.on("elements.changed", onElementsChanged);
+    bus.on("input.edit", onInputEdit);
+    bus.on("output.edit", onOutputEdit);
+
+    this.boundHandlers = [
+      { event: "selection.changed", fn: onSelection },
+      { event: "elements.changed", fn: onElementsChanged },
+      { event: "input.edit", fn: onInputEdit },
+      { event: "output.edit", fn: onOutputEdit },
+    ];
+    this.boundViewer = viewer;
+  }
+
+  private unbindActiveViewer(): void {
+    if (!this.boundViewer) return;
+    try {
+      const bus = this.boundViewer.get?.("eventBus");
+      for (const h of this.boundHandlers) {
+        bus?.off?.(h.event, h.fn);
+      }
+    } catch {
+      /* ignore */
+    }
+    this.boundHandlers = [];
+    this.boundViewer = null;
   }
 
   /** Zoom the active DRD view (the only view with a canvas) to fit. */

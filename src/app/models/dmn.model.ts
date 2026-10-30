@@ -18,6 +18,7 @@ export interface DmnDefinition {
   deployed: boolean;
   /** Whether the engine will resolve decisions against this graph right now. */
   active?: boolean;
+  status?: string;
   /**
    * The `custom_wf_dmn.dmn_key` this graph deployed under, taken from the
    * document's `<definitions id>`. A decision reference resolves by the

@@ -77,8 +77,9 @@ export class FormCanvasComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private readonly zone = inject(NgZone);
   private editor: FormEditor | null = null;
-  /** Guards the `changed` event that `importSchema` itself triggers. */
   private importing = false;
+  /** Last schema handed to importSchema, so an unchanged schema is not re-imported. */
+  private lastImportedSchema = "";
 
   ngAfterViewInit(): void {
     this.zone.runOutsideAngular(() => this.create());
@@ -86,6 +87,8 @@ export class FormCanvasComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   ngOnChanges(changes: SimpleChanges): void {
     if (!this.editor || !changes["schema"]) return;
+    const next = JSON.stringify(this.schema ?? null);
+    if (next === this.lastImportedSchema) return;
     this.importDocument(this.schema);
   }
 
@@ -115,6 +118,9 @@ export class FormCanvasComponent implements AfterViewInit, OnChanges, OnDestroy 
   private importDocument(schema: FormJsSchema): void {
     const editor = this.editor;
     if (!editor) return;
+
+    const serialized = JSON.stringify(schema ?? null);
+    this.lastImportedSchema = serialized;
 
     this.importing = true;
     this.zone

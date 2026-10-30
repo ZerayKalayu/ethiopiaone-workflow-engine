@@ -1,5 +1,6 @@
 import { CommonModule } from "@angular/common";
 import { Component, EventEmitter, Input, Output } from "@angular/core";
+import { FormsModule } from "@angular/forms";
 import { CdkDragDrop, DragDropModule } from "@angular/cdk/drag-drop";
 import { MatButtonModule } from "@angular/material/button";
 import { MatIconModule } from "@angular/material/icon";
@@ -50,6 +51,7 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
   standalone: true,
   imports: [
     CommonModule,
+    FormsModule,
     DragDropModule,
     MatButtonModule,
     MatIconModule,
@@ -78,7 +80,19 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
         (click)="activate.emit(tab.id)"
       >
         <mat-icon class="tab__kind">{{ iconFor(tab.kind) }}</mat-icon>
-        <span class="tab__name">{{ tab.name }}</span>
+        <span
+          class="tab__name"
+          *ngIf="editingId !== tab.id"
+          (dblclick)="startRename(tab, $event)"
+        >{{ tab.name }}</span>
+        <input
+          *ngIf="editingId === tab.id"
+          class="tab__name-input"
+          [(ngModel)]="draftName"
+          (keydown)="onRenameKey($event, tab)"
+          (blur)="commitRename(tab)"
+          autofocus
+        />
         <span class="tab__dot" *ngIf="tab.dirty" matTooltip="Unsaved changes">•</span>
         <button
           mat-icon-button
@@ -202,6 +216,16 @@ const KIND_LABEL: Record<TabRow["kind"], string> = {
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .tab__name-input {
+        border: none;
+        outline: none;
+        background: #fff;
+        font: inherit;
+        color: inherit;
+        padding: 0 2px;
+        min-width: 60px;
+        max-width: 160px;
+      }
 
       .tab__dot {
         color: #1976d2;
@@ -263,10 +287,38 @@ export class TabStripComponent {
 
   @Output() activate = new EventEmitter<string>();
   @Output() close = new EventEmitter<string>();
-  /** A completed drag: move the tab at `from` to index `to`. */
   @Output() reorder = new EventEmitter<{ from: number; to: number }>();
-  /** The "+" menu: create a new document of this kind. */
   @Output() create = new EventEmitter<TabRow["kind"]>();
+  @Output() rename = new EventEmitter<{ id: string; name: string }>();
+
+  editingId: string | null = null;
+  draftName = "";
+
+  startRename(tab: TabRow, event: MouseEvent): void {
+    event.stopPropagation();
+    event.preventDefault();
+    this.editingId = tab.id;
+    this.draftName = tab.name;
+  }
+
+  commitRename(tab: TabRow): void {
+    if (this.editingId !== tab.id) return;
+    const name = this.draftName.trim();
+    this.editingId = null;
+    if (name && name !== tab.name) {
+      this.rename.emit({ id: tab.id, name });
+    }
+  }
+
+  onRenameKey(event: KeyboardEvent, tab: TabRow): void {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      (event.target as HTMLInputElement).blur();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      this.editingId = null;
+    }
+  }
 
   trackById(_index: number, tab: TabRow): string {
     return tab.id;

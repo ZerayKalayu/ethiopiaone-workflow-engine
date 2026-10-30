@@ -5,7 +5,8 @@
     "ng": "ng",
     "start": "ng serve -o --port 4300",
     "build": "ng build",
-    "watch": "ng build --watch --configuration development"
+    "watch": "ng build --watch --configuration development",
+    "test:dmn": "tsc --outDir .tmp-test --module commonjs --target ES2022 --esModuleInterop --skipLibCheck --moduleResolution node src/app/core/dmn/dmn-variable-catalog.ts src/app/core/dmn/dmn-variable-catalog.test.ts src/app/core/dmn/decision-form-binding.ts src/app/core/dmn/decision-form-binding.test.ts src/app/core/dmn/dmn-input-binding.ts src/app/core/dmn/dmn-input-binding.test.ts && node .tmp-test/dmn-variable-catalog.test.js && node .tmp-test/decision-form-binding.test.js && node .tmp-test/dmn-input-binding.test.js && (rmdir /s /q .tmp-test 2>nul || true)"
   },
   "private": true,
   "dependencies": {

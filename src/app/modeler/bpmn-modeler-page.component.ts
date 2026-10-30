@@ -39,6 +39,7 @@ import type {
   ActiveService,
   CatalogServiceOption,
   PackageArtifacts,
+  ServiceTypeOption,
 } from "../core/services/custom-workflow.service";
 import { FormJsSchema } from "../models/form.model";
 import { ValidationIssue } from "../models/workflow.model";
@@ -67,6 +68,9 @@ import type {
 import { NewWorkflowDialogComponent } from "./new-workflow-dialog.component";
 import { OpenPackageDialogComponent } from "./open-package-dialog.component";
 import { DmnCanvasComponent } from "./dmn-canvas.component";
+import { buildDmnVariableCatalog } from "../core/dmn/dmn-variable-catalog";
+import { normalizeInputClauseTypeRef } from "../core/dmn/dmn-input-binding";
+import { DmnInputPickerComponent } from "./dmn-input-picker.component";
 // Referenced only inside an `@defer` block, so the form-js bundle (~690 kB) is
 // only downloaded when a form is actually opened - same as the other canvases.
 import { FormCanvasComponent } from "./form-canvas.component";
@@ -77,6 +81,8 @@ import { fieldKeys, toJsonSchema } from "./form-schema-codec";
 // bundle, or the 3 MB budget is blown before a form is opened. The JSON panel
 // has no such dependency, so it is a plain `@if` - see the note in the template.
 import { FormHeaderComponent } from "./form-header/form-header.component";
+import { ServicePickerComponent } from "./service-picker/service-picker.component";
+import { ServiceTypePickerComponent } from "./service-type-picker/service-type-picker.component";
 import { FormJsonPanelComponent } from "./form-json-panel/form-json-panel.component";
 import { XmlPanelComponent } from "./xml-panel/xml-panel.component";
 import { FormPreviewComponent } from "./form-preview/form-preview.component";
@@ -165,8 +171,11 @@ function clamp(value: number, min: number, max: number): number {
     MatDividerModule,
     BpmnCanvasComponent,
     DmnCanvasComponent,
+    DmnInputPickerComponent,
     FormCanvasComponent,
     FormHeaderComponent,
+    ServicePickerComponent,
+    ServiceTypePickerComponent,
     FormPreviewComponent,
     FormJsonPanelComponent,
     XmlPanelComponent,
@@ -233,6 +242,7 @@ function clamp(value: number, min: number, max: number): number {
         (close)="closeTab($event)"
         (reorder)="session.moveTab($event.from, $event.to)"
         (create)="onCreateTab($event)"
+        (rename)="onTabRename($event)"
       ></app-tab-strip>
 
       <!--
@@ -244,6 +254,8 @@ function clamp(value: number, min: number, max: number): number {
         *ngIf="mode === 'form'"
         [name]="displayName()"
         [previewVisible]="previewVisible()"
+        [formKey]="session.formDocument()?.formKey"
+        [version]="session.formDocument()?.version"
         (nameChange)="rename($event)"
         (togglePreview)="togglePreview()"
       ></app-form-header>
@@ -283,7 +295,21 @@ function clamp(value: number, min: number, max: number): number {
             (selectionChanged)="onDmnSelectionChanged($event)"
             (diagramChanged)="onDmnChanged()"
             (importError)="onImportError($event)"
+            (columnSelected)="onDmnColumnSelected($event)"
           ></app-dmn-canvas>
+          <app-dmn-input-picker
+            *ngIf="mode === 'dmn'"
+            class="dmn-input-picker-float"
+            [selectedClause]="activeDmnColumn()"
+            [catalog]="dmnInputCatalog()"
+            [modeler]="dmnModeler"
+            [formSourceLabel]="dmnFormSourceLabel()"
+            [hasForm]="dmnHasForm()"
+          ></app-dmn-input-picker>
+          <style>
+            .dmn-input-picker-float { position: absolute; right: 12px; top: 48px; width: 320px; max-height: calc(100% - 60px); overflow: auto; background: #fff; border: 1px solid #ddd; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.15); z-index: 1000; }
+          </style>
+
 
           <!--
             FORM: form-js renders palette + canvas + properties panel itself,
@@ -494,6 +520,10 @@ function clamp(value: number, min: number, max: number): number {
         service-wide one are different documents that must be deployed from
         separate saves.
       -->
+      <div class="form-retired-banner" *ngIf="mode === 'form' && !packagePinnedOpen() && formDocument()?.status === 'RETIRED' && currentPublishedForm() as pub">
+        This version is retired. Current published: v{{ pub.version }}.
+        <button mat-stroked-button type="button" (click)="loadServerForm(pub.id)">Open current v{{ pub.version }}</button>
+      </div>
       <div class="form-meta" *ngIf="mode === 'form' && formDocument() as form">
         <button
           mat-stroked-button
@@ -514,24 +544,19 @@ function clamp(value: number, min: number, max: number): number {
 
         <mat-divider vertical></mat-divider>
 
-        <mat-form-field appearance="outline" subscriptSizing="dynamic">
-          <mat-label>Service id</mat-label>
-          <input
-            matInput
-            [ngModel]="form.serviceId ?? ''"
-            (ngModelChange)="onFormServiceChange($event)"
-            placeholder="public_service id"
-          />
-        </mat-form-field>
-        <mat-form-field appearance="outline" subscriptSizing="dynamic">
-          <mat-label>Service type</mat-label>
-          <input
-            matInput
-            [ngModel]="form.serviceType ?? ''"
-            (ngModelChange)="onFormServiceTypeChange($event)"
-            placeholder="e.g. RENEWAL (blank = all types)"
-          />
-        </mat-form-field>
+        <app-service-picker
+          [value]="form.serviceId ?? null"
+          (valueChange)="onFormServiceChange($event ?? '')"
+          (serviceChange)="onFormServiceSelected($event)"
+          matTooltip="Choose the public service this form is for. Use the form key in a user task's form binding."
+        ></app-service-picker>
+        <app-service-type-picker
+          [serviceId]="form.serviceId ?? null"
+          [value]="form.serviceType ?? null"
+          [existingForms]="serverFormsForSelectedService()"
+          (valueChange)="onFormServiceTypeChange($event ?? '')"
+          (openExisting)="loadServerForm($event.id)"
+        ></app-service-type-picker>
         <mat-form-field appearance="outline" subscriptSizing="dynamic">
           <mat-label>Form key</mat-label>
           <input
@@ -541,10 +566,7 @@ function clamp(value: number, min: number, max: number): number {
             placeholder="slug of the title"
           />
         </mat-form-field>
-        <span class="form-meta__hint">
-          Service id required before the first deploy; the form key is what a
-          user task's form binding names.
-        </span>
+
 
         <span
           class="form-meta__status"
@@ -588,8 +610,9 @@ function clamp(value: number, min: number, max: number): number {
           </p>
         </mat-menu>
 
-        <button mat-stroked-button color="accent" (click)="deployForm()">
-          Save draft
+        <button mat-stroked-button color="primary" (click)="deployForm()" [disabled]="session.deploying()">
+          <mat-icon>save</mat-icon>
+          Save
         </button>
         <button
           mat-raised-button
@@ -602,6 +625,7 @@ function clamp(value: number, min: number, max: number): number {
           "
           (click)="publishForm()"
         >
+          <mat-icon>publish</mat-icon>
           Publish
         </button>
       </div>
@@ -610,7 +634,25 @@ function clamp(value: number, min: number, max: number): number {
         BPMN & DMN bottom status bar: contains the bottom-left XML toggle icon button,
         matching the Form definition JSON toggle placement.
       -->
-      <div class="diagram-meta" *ngIf="mode === 'bpmn' || mode === 'dmn'">
+      <!-- DMN bottom bar -->
+      <div class="form-meta" *ngIf="mode === 'dmn' && dmnDocument() as dmn">
+        <button mat-stroked-button color="primary" class="xml-toggle" [class.xml-toggle--active]="xmlVisible()" (click)="toggleXml()">
+          <mat-icon>code</mat-icon> XML
+        </button>
+        <mat-divider vertical></mat-divider>
+        <span class="form-meta__key">Decision key: {{ dmn.dmnKey || dmn.decisionTableId }}</span>
+        <span class="form-meta__status" [class.form-meta__status--published]="dmn.status === 'PUBLISHED' || dmn.deployed">
+          {{ (dmn.status === 'PUBLISHED' || dmn.deployed) ? 'PUBLISHED' : 'DRAFT' }}
+        </span>
+        <span class="form-meta__version" *ngIf="dmn.version">Version: v{{ dmn.version }}</span>
+        <span class="spacer"></span>
+        <button mat-icon-button (click)="exportDmnXml()" matTooltip="Download the .dmn file"><mat-icon>file_download</mat-icon></button>
+        <button mat-stroked-button color="primary" (click)="deployDmn()" [disabled]="session.deploying()"><mat-icon>save</mat-icon> Save</button>
+        <button mat-raised-button color="accent" [disabled]="!dmn.serverId || session.deploying()" (click)="publishDmn()"><mat-icon>publish</mat-icon> Publish</button>
+      </div>
+
+      <!-- BPMN bottom status bar -->
+      <div class="diagram-meta" *ngIf="mode === 'bpmn'">
         <button
           mat-stroked-button
           color="primary"
@@ -875,12 +917,16 @@ function clamp(value: number, min: number, max: number): number {
         align-items: center;
         gap: 12px;
         flex: 0 0 auto;
+        flex-wrap: wrap;
         padding: 6px 12px;
         border-top: 1px solid rgba(0, 0, 0, 0.1);
         background: #fafafa;
       }
-      .form-meta mat-form-field {
-        width: 260px;
+      .form-meta mat-form-field,
+      .form-meta app-service-picker,
+      .form-meta app-service-type-picker {
+        min-width: 200px;
+        flex: 0 1 260px;
       }
       .form-meta__hint {
         font-size: 11px;
@@ -895,6 +941,13 @@ function clamp(value: number, min: number, max: number): number {
         border-radius: 10px;
         background: rgba(0, 0, 0, 0.08);
         color: rgba(0, 0, 0, 0.6);
+        white-space: nowrap;
+      }
+      .form-meta__key,
+      .form-meta__version {
+        font-size: 12px;
+        color: rgba(0, 0, 0, 0.7);
+        margin-right: 8px;
         white-space: nowrap;
       }
       .form-meta__status--published {
@@ -1053,6 +1106,30 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    */
   readonly previewVisible = signal(true);
   readonly jsonVisible = signal(false);
+  readonly dmnReadyVersion = signal(0);
+  readonly selectedDmnClause = signal<any>(null);
+  readonly dmnInputCatalog = computed(() => {
+    const form = this.session.formDocument?.() ?? this.session.formDocument?.();
+    const schema = (form as any)?.schema;
+    if (!schema?.components) return [];
+    const mapping = (form as any)?.variableMapping ?? {};
+    return buildDmnVariableCatalog(schema, mapping);
+  });
+  readonly activeDmnColumn = computed(() => this.selectedDmnClause());
+  readonly dmnHasForm = computed(() => this.dmnInputCatalog().length > 0);
+  readonly dmnInputColumns = computed(() => {
+    this.dmnReadyVersion();
+    const m = this.dmnModeler;
+    if (!m) return [];
+    try {
+      const viewer = m.getActiveViewer?.() ?? m;
+      const sheet = viewer?.get?.("sheet");
+      const root = sheet?.getRoot?.();
+      const inputs = root?.input ?? root?.businessObject?.input ?? [];
+      return Array.isArray(inputs) ? inputs : [];
+    } catch { return []; }
+  });
+  readonly dmnFormSourceLabel = computed(() => (this.dmnHasForm() ? "From the open form" : "No form linked"));
   readonly xmlVisible = signal(false);
   readonly xmlHeight = signal(JSON_DEFAULT_HEIGHT);
   readonly xmlContent = signal("");
@@ -1072,6 +1149,11 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   /** The form definitions stored on the server, for the "open from server" menu. */
   readonly serverForms = signal<DeployedForm[]>([]);
+  readonly currentPublishedForm = computed(() => {
+    const form = this.session.formDocument();
+    if (!form?.formKey) return null;
+    return (this.serverForms() ?? []).find((f) => f.formKey === form.formKey && f.status === 'PUBLISHED' && f.id !== form.serverId) ?? null;
+  });
 
   /** Width/height of the two docked panels, dragged by their splitters. */
   readonly previewWidth = signal(PREVIEW_DEFAULT_WIDTH);
@@ -1210,6 +1292,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    * Set by the drag helper when the pointer actually moved, so the click that
    * follows a resize is not also read as a toggle.
    */
+  packagePinnedOpen = signal(false);
   private previewDragMoved = false;
 
   private readonly commands: ModelerMenuCommands = {
@@ -1706,10 +1789,43 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       return;
     }
 
+    const isDraft = artifacts.status === "DRAFT";
+    this.packagePinnedOpen.set(!isDraft);
+    const refreshed: string[] = [];
+
+    if (isDraft) {
+      try {
+        const dmns = await firstValueFrom(this.customWorkflow.listDmns());
+        if (artifacts.dmns.length && artifacts.dmns[0]) {
+          const pinned = artifacts.dmns[0];
+          const live = dmns
+            .filter((d: any) => d.dmnKey === pinned.dmnKey)
+            .sort((a: any, b: any) => (b.version ?? 0) - (a.version ?? 0))[0];
+          if (live && live.id !== pinned.id) {
+            artifacts.dmns[0] = { ...pinned, id: live.id, version: live.version };
+            refreshed.push(`DMN ${pinned.dmnKey} v${pinned.version} -> v${live.version}`);
+          }
+        }
+      } catch { /* keep pinned */ }
+
+      try {
+        const forms = await firstValueFrom(this.customWorkflow.listForms());
+        if (artifacts.forms.length && artifacts.forms[0]) {
+          const pinned = artifacts.forms[0];
+          const live = forms
+            .filter((f: any) => f.formKey === pinned.formKey)
+            .sort((a: any, b: any) => (b.version ?? 0) - (a.version ?? 0))[0];
+          if (live && live.id !== pinned.id) {
+            const detail = await firstValueFrom(this.customWorkflow.getForm(live.id));
+            artifacts.forms[0] = { ...pinned, id: live.id, version: live.version, status: live.status, schema: detail.schema ?? pinned.schema };
+            refreshed.push(`form ${pinned.formKey} v${pinned.version} -> v${live.version}`);
+          }
+        }
+      } catch { /* keep pinned */ }
+    }
+
     this.session.adoptPackage(artifacts, await this.serviceNameFor(artifacts.serviceCatalogId));
 
-    // The editor reads `formInput`; it has to be in place before the deferred
-    // block can instantiate the form editor, as when opening a .form file.
     const form = this.session.formDocument();
     if (form) this.formInput.set(form.schema);
 
@@ -2373,6 +2489,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.session.mode() !== "form") {
       return this.notify("Open a form first.");
     }
+    const validation = this.session.validateFormForPublish();
+    if (!validation.valid) {
+      return this.notify(`Cannot save: ${validation.errors.join("; ")}`);
+    }
     this.session.deployForm().subscribe({
       next: (form) => this.notify(`Form saved as draft v${form.version}.`),
       error: (err: unknown) => this.notify(`Could not save the form: ${describeError(err)}`),
@@ -2382,6 +2502,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   publishForm(): void {
     if (this.session.mode() !== "form") {
       return this.notify("Open a form first.");
+    }
+    const validation = this.session.validateFormForPublish();
+    if (!validation.valid) {
+      return this.notify(`Cannot publish: ${validation.errors.join("; ")}`);
     }
     this.session.publishForm().subscribe({
       next: (form) => this.notify(`Form published as v${form.version}.`),
@@ -2418,17 +2542,56 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   onDmnReady(modeler: any): void {
     this.dmnModeler = modeler;
-    // A fresh canvas (cross-kind tab switch, or reopening the editor) always
-    // starts on the manager's default view; put the tab back on the screen it was
-    // left on, the same way its content was restored.
+    this.dmnReadyVersion.update((v) => v + 1);
+    // One-time cleanup: move legacy typeRef from <input> to <inputExpression>.
+    try {
+      const viewer = modeler?.getActiveViewer?.();
+      const sheet = viewer?.get?.("sheet");
+      const root = sheet?.getRoot?.();
+      const inputs = root?.input ?? root?.businessObject?.input ?? [];
+      const list = Array.isArray(inputs) ? inputs : [];
+      for (const inp of list) normalizeInputClauseTypeRef(inp);
+    } catch { /* ignore */ }
     this.restoreDmnView();
     if (this.xmlVisible()) {
       void this.refreshXml();
     }
   }
 
-  onDmnSelectionChanged(_selection?: any[]): void {
-    // dmn-js renders its own properties panel; nothing to mirror.
+  onDmnSelectionChanged(selection?: any[]): void {
+    console.log("[DMN selection] raw:", selection);
+    const sel = Array.isArray(selection) ? selection : [];
+    for (const e of sel) {
+      console.log("  el keys:", Object.keys(e || {}), "type:", e?.$type, "bo:", e?.businessObject?.$type, "col:", e?.column?.$type ?? e?.column?.businessObject?.$type);
+    }
+    let chosen: any = null;
+    for (const e of sel) {
+      const bo = e?.businessObject ?? e;
+      if (String(bo?.$type ?? "").includes("InputClause") || String(bo?.$type ?? "").includes("OutputClause")) { chosen = bo; break; }
+      const colBo = e?.column?.businessObject ?? e?.column;
+      if (String(colBo?.$type ?? "").includes("InputClause") || String(colBo?.$type ?? "").includes("OutputClause")) { chosen = colBo; break; }
+    }
+    this.selectedDmnClause.set(chosen);
+    console.log("  -> selectedDmnClause:", this.selectedDmnClause());
+  }
+  onDmnColumnSelected(clause: any): void {
+    console.log("[DMN columnSelected] clause:", clause?.$type ?? clause?.businessObject?.$type, clause?.id ?? clause?.businessObject?.id);
+    this.selectedDmnClause.set(clause ?? null);
+  }
+
+
+
+  @HostListener("document:click", ["$event"])
+  onDmnDocumentClick(event: MouseEvent): void {
+    if (this.session.mode() !== "dmn") return;
+    if (!this.selectedDmnClause()) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest?.(".dmn-input-picker-float")) return;
+    if (target.closest?.(".cdk-overlay-container")) return;
+    if (target.closest?.("th.input-cell, th.output-cell, .edit-button")) return;
+    if (target.closest?.(".context-menu-container, .context-menu")) return;
+    this.selectedDmnClause.set(null);
   }
 
   onDmnChanged(): void {
@@ -2476,8 +2639,70 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (schema) this.session.updateFormSchema(schema as FormJsSchema);
   }
 
+  /** Whether the form's service type is locked to the selected service's type. */
+  readonly serverFormsForSelectedService = computed(() => {
+    const id = this.formDocument()?.serviceId;
+    if (!id) return [];
+    return (this.serverForms() ?? []).filter((f) => f.serviceId === id);
+  });
+
+
+  readonly formServiceTypeLocked = signal(false);
+  readonly selectedServiceForForm = signal<CatalogServiceOption | null>(null);
+  readonly formServiceTypes = signal<ServiceTypeOption[]>([]);
+
+
+  onTabRename(event: { id: string; name: string }): void {
+    this.session.renameTab(event.id, event.name);
+  }
+
+
   onFormServiceChange(serviceId: string): void {
     this.session.setFormService(serviceId.trim());
+    if (!serviceId.trim()) {
+      this.selectedServiceForForm.set(null);
+      this.formServiceTypes.set([]);
+      this.formServiceTypeLocked.set(false);
+    }
+  }
+
+  onFormServiceSelected(service: CatalogServiceOption | null): void {
+    this.selectedServiceForForm.set(service);
+    this.formServiceTypes.set([]);
+    this.formServiceTypeLocked.set(false);
+    if (!service) return;
+    this.customWorkflow.listServiceTypes(service.id).subscribe({
+      next: (types) => {
+        const active = (types ?? []).filter((t) => t.active !== false);
+        this.formServiceTypes.set(active);
+        const current = this.session.formDocument()?.serviceType;
+        if (active.length === 1) {
+          this.session.setFormServiceType(active[0].typeCode);
+          this.formServiceTypeLocked.set(true);
+        } else if (current && active.some((t) => t.typeCode === current)) {
+          this.formServiceTypeLocked.set(true);
+        } else {
+          this.formServiceTypeLocked.set(false);
+        }
+        // Suggest a form key from service name + type when empty.
+        const form = this.session.formDocument();
+        if (form && !form.formKey && service.name) {
+          const type =
+            active.length === 1
+              ? active[0].typeCode
+              : (form.serviceType ?? "");
+          const suggested = `${service.name}-${type}`
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "");
+          if (suggested) this.session.setFormKey(suggested);
+        }
+      },
+      error: () => {
+        this.formServiceTypes.set([]);
+        this.formServiceTypeLocked.set(false);
+      },
+    });
   }
 
   onFormServiceTypeChange(serviceType: string): void {

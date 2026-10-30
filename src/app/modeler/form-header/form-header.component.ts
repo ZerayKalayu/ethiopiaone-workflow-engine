@@ -5,6 +5,7 @@ import { MatIconModule } from "@angular/material/icon";
 import { MatTooltipModule } from "@angular/material/tooltip";
 import { MatFormFieldModule } from "@angular/material/form-field";
 import { MatInputModule } from "@angular/material/input";
+import { CommonModule } from "@angular/common";
 
 /**
  * The Form Definition header bar: the row Camunda Modeler puts above its form
@@ -26,6 +27,7 @@ import { MatInputModule } from "@angular/material/input";
   selector: "app-form-header",
   standalone: true,
   imports: [
+    CommonModule,
     FormsModule,
     MatButtonModule,
     MatIconModule,
@@ -48,6 +50,12 @@ import { MatInputModule } from "@angular/material/input";
           placeholder="Untitled Form"
         />
       </mat-form-field>
+
+      <div class="form-header__meta" *ngIf="formKey || version">
+        <span class="form-header__chip" *ngIf="formKey">Form key: <strong>{{ formKey }}</strong></span>
+        <span class="form-header__chip" *ngIf="version">Version: <strong>v{{ version }}</strong></span>
+        <a *ngIf="formKey" class="form-header__link" [href]="'/apply?formKey=' + formKey" target="_blank" rel="noopener">Preview on /apply</a>
+      </div>
 
       <span class="form-header__spacer"></span>
 
@@ -94,6 +102,24 @@ import { MatInputModule } from "@angular/material/input";
         margin-top: 14px;
         margin-left: 0;
       }
+      .form-header__meta {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-left: 12px;
+      }
+      .form-header__chip {
+        font-size: 12px;
+        color: rgba(0, 0, 0, 0.7);
+      }
+      .form-header__link {
+        font-size: 12px;
+        color: #3f51b5;
+        text-decoration: none;
+      }
+      .form-header__link:hover {
+        text-decoration: underline;
+      }
       .form-header__spacer {
         flex: 1;
       }
@@ -118,6 +144,9 @@ export class FormHeaderComponent {
 
   /** Whether the preview pane is docked beside the editor's canvas. */
   @Input() previewVisible = true;
+
+  @Input() formKey: string | null | undefined;
+  @Input() version: number | null | undefined;
 
   @Output() nameChange = new EventEmitter<string>();
   @Output() togglePreview = new EventEmitter<void>();
