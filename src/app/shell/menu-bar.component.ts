@@ -378,7 +378,12 @@ export class MenuBarComponent {
   readonly BACKEND_URL = CONFIG_BACKEND_BASE_URL;
   readonly SERVICEFLOW_URL = SERVICEFLOW_UI_URL;
   readonly BACKEND_HEALTH_URL = CONFIG_HEALTH_URL;
-  readonly BACKEND_API_URL = `${CONFIG_BACKEND_BASE_URL}/api/v1`;
+  // Swagger UI lives on the integration service along with the rest of the API.
+  // Keep it relative (not http://localhost:8084/...) so the same link works
+  // behind the edge proxy (http://localhost/swagger-ui/index.html), where the
+  // service is only reachable through the proxy's /swagger-ui and /v3/api-docs
+  // locations, and in dev, where proxy.conf.json forwards those same paths.
+  readonly BACKEND_API_URL = `${CONFIG_BACKEND_BASE_URL}/swagger-ui/index.html`;
   readonly ATLAS_README_URL =
     "https://github.com/bpmn-io/bpmn-js";
 
@@ -422,7 +427,16 @@ export class MenuBarComponent {
   }
 
   openExternal(url: string): void {
-    window.open(url, "_blank");
+    // Use an anchor click rather than window.open so the navigation is treated
+    // as a direct user gesture (avoids popup blockers) and works for both
+    // absolute and relative URLs regardless of the document's base href.
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
   }
 
   openAbout(): void {
