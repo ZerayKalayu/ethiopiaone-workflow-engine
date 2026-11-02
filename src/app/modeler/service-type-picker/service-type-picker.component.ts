@@ -39,7 +39,7 @@ import { serviceTypeLabel } from "../service-type-label";
       <mat-hint *ngIf="clearedNotice()">Service type cleared</mat-hint>
     </mat-form-field>
     <div class="existing" *ngIf="selectedExistingForm() as f">
-      This type already has a form ({{ f.status }} v{{ f.version }}).
+      This type already has a form ({{ f.status }} v{{ f.version }}{{ f.formKey ? ' · ' + f.formKey : '' }}).
       <button mat-stroked-button type="button" (click)="openExisting.emit(f)">Open existing form</button>
     </div>
   `,

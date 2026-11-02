@@ -1824,6 +1824,21 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       } catch { /* keep pinned */ }
     }
 
+    try {
+      const forms = await firstValueFrom(this.customWorkflow.listForms());
+      if (!isDraft && artifacts.forms.length && artifacts.forms[0]) {
+        const pinned = artifacts.forms[0];
+        const live = forms
+          .filter((f: any) => f.formKey === pinned.formKey)
+          .sort((a: any, b: any) => (b.version ?? 0) - (a.version ?? 0))[0];
+        if (live && live.id !== pinned.id) {
+          const detail = await firstValueFrom(this.customWorkflow.getForm(live.id));
+          artifacts.forms[0] = { ...pinned, id: live.id, version: live.version, status: live.status, schema: detail.schema ?? pinned.schema };
+          refreshed.push(`form ${pinned.formKey} v${pinned.version} -> v${live.version}`);
+        }
+      }
+    } catch { /* keep pinned */ }
+
     this.session.adoptPackage(artifacts, await this.serviceNameFor(artifacts.serviceCatalogId));
 
     const form = this.session.formDocument();
@@ -2489,13 +2504,18 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.session.mode() !== "form") {
       return this.notify("Open a form first.");
     }
+    if (this.session.formDocument()?.status === "RETIRED") {
+      return this.notify("This version is retired and read-only. Open the current draft to make changes.");
+    }
     const validation = this.session.validateFormForPublish();
     if (!validation.valid) {
       return this.notify(`Cannot save: ${validation.errors.join("; ")}`);
     }
+    this.busyAction.set("save");
     this.session.deployForm().subscribe({
       next: (form) => this.notify(`Form saved as draft v${form.version}.`),
       error: (err: unknown) => this.notify(`Could not save the form: ${describeError(err)}`),
+      complete: () => this.busyAction.set(null),
     });
   }
 
@@ -2507,9 +2527,15 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (!validation.valid) {
       return this.notify(`Cannot publish: ${validation.errors.join("; ")}`);
     }
+    if (this.session.formDocument()?.status === "RETIRED") {
+      this.busyAction.set(null);
+      return this.notify("This version is retired and cannot be published. Open the current draft instead.");
+    }
+    this.busyAction.set("publish");
     this.session.publishForm().subscribe({
       next: (form) => this.notify(`Form published as v${form.version}.`),
       error: (err: unknown) => this.notify(`Could not publish the form: ${describeError(err)}`),
+      complete: () => this.busyAction.set(null),
     });
   }
 
@@ -3065,8 +3091,15 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 function describeError(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === "string") return err;
-  const candidate = err as { error?: { message?: string }; message?: string } | null;
-  return candidate?.error?.message ?? candidate?.message ?? "unexpected error";
+  const candidate = err as { error?: { message?: string; error?: string } | string; message?: string } | null;
+  const body = candidate?.error;
+  if (typeof body === "string" && body) return body;
+  if (body && typeof body === "object") {
+    if (typeof body.message === "string" && body.message) return body.message;
+    if (typeof body.error === "string" && body.error) return body.error;
+  }
+  if (typeof candidate?.message === "string" && candidate.message) return candidate.message;
+  return "unexpected error";
 }
 
 /**

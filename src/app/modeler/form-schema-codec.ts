@@ -26,6 +26,24 @@ type UnknownRecord = Record<string, unknown>;
 /** form-js component types that carry no data of their own. */
 const CONTAINER_TYPES = new Set(["default", "text", "html"]);
 
+/** form-js file components (2.x name first, 1.x names kept for old documents). */
+const FILE_COMPONENT_TYPES = new Set(["filepicker", "file", "fileupload"]);
+
+/**
+ * File-picker options JSON Schema has no keyword for, mapped to the
+ * `x-form-js-*` extras this codec stores them under. Without these the
+ * designer's "allow multiple files / accept only PDFs / at most 5 files"
+ * choices would be dropped on publish, and the citizen page would render a
+ * single-file picker for a multi-file field.
+ */
+const FILE_EXTRAS: Record<string, string> = {
+  multiple: "x-form-js-multiple",
+  accept: "x-form-js-accept",
+  maxFiles: "x-form-js-max-files",
+  maxFileSizeMb: "x-form-js-max-file-size-mb",
+  maxTotalSizeMb: "x-form-js-max-total-size-mb",
+};
+
 function asRecord(value: unknown): UnknownRecord {
   return value && typeof value === "object" ? (value as UnknownRecord) : {};
 }
@@ -101,8 +119,28 @@ export function toJsonSchema(formJsSchema: FormJsSchema): FormJsonSchema {
     // codec understands. Anything rendering the schema without knowing about
     // form-js (the citizen apply page, a hand-written fixture) then shows the
     // same name the designer typed.
-    if (component["label"] !== undefined) {
-      extras["title"] = component["label"];
+    //
+    // form-js stores a datetime field's visible label under `dateLabel` (not
+    // `label`), so read that first for datetime fields - otherwise the label
+    // the designer typed is dropped on publish and the citizen sees "mm/dd/yyyy"
+    // with no label.
+    const componentType = String(component["type"] ?? "");
+    const isDateTime = componentType === "datetime";
+    const labelSource = isDateTime
+      ? firstDefined(component["dateLabel"], component["label"], component["description"])
+      : firstDefined(component["label"], component["description"]);
+    if (labelSource !== undefined && labelSource !== null && String(labelSource).trim() !== "") {
+      extras["title"] = labelSource;
+    }
+    if (isDateTime) {
+      const dateLabel = firstDefined(component["dateLabel"], component["label"], component["description"]);
+      if (dateLabel !== undefined && dateLabel !== null && String(dateLabel).trim() !== "") {
+        extras["x-form-js-date-label"] = dateLabel;
+      }
+      const timeLabel = component["timeLabel"];
+      if (timeLabel !== undefined && timeLabel !== null && String(timeLabel).trim() !== "") {
+        extras["x-form-js-time-label"] = timeLabel;
+      }
     }
     if (component["description"] !== undefined) {
       extras["description"] = component["description"];
@@ -120,6 +158,13 @@ export function toJsonSchema(formJsSchema: FormJsSchema): FormJsonSchema {
       // The form-js component type is what the renderer needs to pick a
       // control; JSON Schema only knows about string/number/boolean.
       extras["x-form-js-type"] = component["type"];
+    }
+    if (FILE_COMPONENT_TYPES.has(String(component["type"] ?? ""))) {
+      for (const [attribute, extra] of Object.entries(FILE_EXTRAS)) {
+        if (component[attribute] !== undefined) {
+          extras[extra] = component[attribute];
+        }
+      }
     }
 
     const property: UnknownRecord = { ...extras };
@@ -223,9 +268,39 @@ export function fromJsonSchema(jsonSchema: FormJsonSchema): FormJsSchema {
       key,
       type: formJsType,
       // `title` is what this codec writes; `label` is accepted because schemas
-      // authored before that switch - or by hand - use it.
-      label: firstDefined(property["title"], property["label"]) ?? key,
+      // authored before that switch - or by hand - use it. When neither is a
+      // real label (e.g. the designer typed the human name into `description`),
+      // fall back to `description` so the editor does not show the bare key.
+      label: firstDefined(
+        nonBlank(property["title"]) !== undefined && property["title"] !== key
+          ? property["title"]
+          : undefined,
+        nonBlank(property["label"]) !== undefined && property["label"] !== key ? property["label"] : undefined,
+        nonBlank(property["description"]),
+        property["title"],
+        property["label"],
+      ) ?? key,
     };
+    // form-js datetime fields key their visible label off `dateLabel`, not
+    // `label` - carry it across (and seed it from title/description for rows
+    // authored before this field existed) so the editor does not show an empty
+    // label.
+    if (formJsType === "datetime") {
+      const dateLabel = firstDefined(
+        nonBlank(property["x-form-js-date-label"]),
+        nonBlank(property["dateLabel"]),
+        nonBlank(property["title"]) !== undefined && property["title"] !== key ? property["title"] : undefined,
+        nonBlank(property["description"]),
+        nonBlank(property["title"]),
+      );
+      if (dateLabel !== undefined) {
+        component["dateLabel"] = dateLabel;
+      }
+      const timeLabel = firstDefined(nonBlank(property["x-form-js-time-label"]), nonBlank(property["timeLabel"]));
+      if (timeLabel !== undefined) {
+        component["timeLabel"] = timeLabel;
+      }
+    }
 
     if (property["description"] !== undefined) {
       component["description"] = property["description"];
@@ -241,6 +316,13 @@ export function fromJsonSchema(jsonSchema: FormJsonSchema): FormJsSchema {
     if (allowed.length > 0) {
       component["valuesSource"] = "static";
       component["values"] = allowed.map((value) => ({ value }));
+    }
+    if (FILE_COMPONENT_TYPES.has(formJsType)) {
+      for (const [attribute, extra] of Object.entries(FILE_EXTRAS)) {
+        if (property[extra] !== undefined) {
+          component[attribute] = property[extra];
+        }
+      }
     }
     return component;
   });
@@ -259,6 +341,11 @@ function formJsTypeFor(jsonSchemaType: string): string {
     default:
       return "textfield";
   }
+}
+
+/** Returns the value if it is a non-blank string, otherwise undefined. */
+function nonBlank(value: unknown): unknown {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
 /** The first argument that is neither undefined nor null. */
