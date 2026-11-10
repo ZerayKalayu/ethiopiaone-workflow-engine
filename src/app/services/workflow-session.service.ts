@@ -1322,6 +1322,30 @@ return this.saveAsForm(content);
   }
 
   /**
+   * Updates the BPMN process id to match `<bpmn:process @id>` after the diagram
+   * XML is replaced (e.g. from the code panel). Keeps the deployed/version
+   * tracking intact.
+   */
+  setBpmnProcessId(processId: string): void {
+    const def = this._bpmnDocument();
+    if (!def) return;
+    this._bpmnDocument.set({ ...def, processId, updatedAt: new Date().toISOString() });
+    this.setDirty("bpmn", true);
+  }
+
+  /**
+   * Updates the DMN decision key to match `<definitions @id>` after the
+   * decision table XML is replaced (e.g. from the code panel). Callers should
+   * confirm first when the graph is published.
+   */
+  setDmnDecisionKey(dmnKey: string): void {
+    const def = this._dmnDocument();
+    if (!def) return;
+    this._dmnDocument.set({ ...def, dmnKey, updatedAt: new Date().toISOString() });
+    this.setDirty("dmn", true);
+  }
+
+  /**
    * Creates the form on the server as a DRAFT.
    *
    * The form-js document is converted to the JSON Schema the backend stores on
@@ -1606,11 +1630,12 @@ return this.saveAsForm(content);
     return this.engine.getForm(id).pipe(
       map((form) => {
         const schema = form.schema ?? { type: "object", properties: {} };
+        const document = fromJsonSchema(schema as FormJsonSchema);
         return {
           ...this.createFormDocument(
             this.nextFormId(),
             form.title ?? `Form ${form.id}`,
-            fromJsonSchema(schema as FormJsonSchema),
+            document,
           ),
           serverId: form.id,
           serviceId: form.serviceId,

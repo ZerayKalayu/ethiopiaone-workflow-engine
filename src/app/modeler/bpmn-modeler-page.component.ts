@@ -45,6 +45,22 @@ import { FormJsSchema } from "../models/form.model";
 import { ValidationIssue } from "../models/workflow.model";
 import { BpmnSimulationService } from "../services/bpmn-simulation.service";
 import {
+  CodeIssue,
+  checkFormSchema,
+  checkJson,
+  checkSize,
+  checkXmlWellFormed,
+  extractDmnDecisionId,
+  extractDmnDefinitionsId,
+  extractEthioCalledDecisionRefs,
+  extractEthioFormKeys,
+  extractProcessId,
+  formatJson,
+  formatXml,
+  hasBpmnDi,
+  hasDmnDi,
+} from "./code-import";
+import {
   OpenedFile,
   RecentFile,
   WorkflowFileService,
@@ -83,8 +99,7 @@ import { fieldKeys, toJsonSchema } from "./form-schema-codec";
 import { FormHeaderComponent } from "./form-header/form-header.component";
 import { ServicePickerComponent } from "./service-picker/service-picker.component";
 import { ServiceTypePickerComponent } from "./service-type-picker/service-type-picker.component";
-import { FormJsonPanelComponent } from "./form-json-panel/form-json-panel.component";
-import { XmlPanelComponent } from "./xml-panel/xml-panel.component";
+import { CodePanelComponent } from "./code-panel/code-panel.component";
 import { FormPreviewComponent } from "./form-preview/form-preview.component";
 import { ProblemsPanelComponent } from "./problems-panel/problems-panel.component";
 import { PropertiesPanelComponent } from "./properties-panel/properties-panel.component";
@@ -177,8 +192,7 @@ function clamp(value: number, min: number, max: number): number {
     ServicePickerComponent,
     ServiceTypePickerComponent,
     FormPreviewComponent,
-    FormJsonPanelComponent,
-    XmlPanelComponent,
+    CodePanelComponent,
     ModelerToolbarComponent,
     TabStripComponent,
     PropertiesPanelComponent,
@@ -479,10 +493,21 @@ function clamp(value: number, min: number, max: number): number {
             matTooltipPosition="left"
             (pointerdown)="startJsonResize($event)"
           ></div>
-          <app-form-json-panel
-            [formSchema]="formSchema()"
-            (close)="jsonVisible.set(false)"
-          ></app-form-json-panel>
+          <app-code-panel
+            [title]="'Form JSON'"
+            [kind]="'form'"
+            [language]="'json'"
+            [value]="jsonContent()"
+            [issues]="codeIssues()"
+            [modified]="codeModified()"
+            [statusText]="codeStatusText()"
+            (close)="closeCodePanel()"
+            (apply)="applyCodePanel()"
+            (revert)="revertCodePanel()"
+            (format)="formatCodePanel()"
+            (importFiles)="importCodeFiles($event)"
+            (valueChange)="onJsonContentChange($event)"
+          ></app-code-panel>
         </div>
       }
 
@@ -501,11 +526,21 @@ function clamp(value: number, min: number, max: number): number {
             matTooltipPosition="left"
             (pointerdown)="startXmlResize($event)"
           ></div>
-          <app-xml-panel
-            [xml]="xmlContent()"
+          <app-code-panel
+            [value]="xmlContent()"
             [title]="mode === 'bpmn' ? 'BPMN 2.0 XML' : 'DMN 1.3 XML'"
-            (close)="xmlVisible.set(false)"
-          ></app-xml-panel>
+            [kind]="mode === 'bpmn' ? 'bpmn' : 'dmn'"
+            [language]="'xml'"
+            [issues]="codeIssues()"
+            [modified]="codeModified()"
+            [statusText]="codeStatusText()"
+            (close)="closeCodePanel()"
+            (apply)="applyCodePanel()"
+            (revert)="revertCodePanel()"
+            (format)="formatCodePanel()"
+            (importFiles)="importCodeFiles($event)"
+            (valueChange)="onXmlContentChange($event)"
+          ></app-code-panel>
         </div>
       }
 
@@ -1134,6 +1169,34 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   readonly xmlHeight = signal(JSON_DEFAULT_HEIGHT);
   readonly xmlContent = signal("");
 
+  /** Last applied code-panel text, used for Revert and "modified" detection. */
+  readonly codeBaseline = signal("");
+  /** Validation issues from the last check of the visible panel's text. */
+  readonly codeIssues = signal<CodeIssue[]>([]);
+  /** Form JSON panel text (serialized form-js document). */
+  readonly jsonContent = signal("");
+  /** Set while the page is applying code to a modeler, to suppress re-refresh. */
+  private readonly applyingCode = signal(false);
+
+  /** The text currently shown in the visible code panel, or "" when none is open. */
+  private currentCodeValue(): string {
+    const mode = this.session.mode();
+    if (mode === "form") return this.jsonContent();
+    if (mode === "bpmn" || mode === "dmn") return this.xmlContent();
+    return "";
+  }
+
+  /** Whether the visible panel has unapplied edits. */
+  readonly codeModified = computed(() => this.currentCodeValue() !== this.codeBaseline());
+
+  /** Status line for the visible panel: "Valid", "Errors (n)", "Modified, not applied". */
+  readonly codeStatusText = computed(() => {
+    const issues = this.codeIssues();
+    if (issues.length > 0) return `Errors (${issues.length})`;
+    if (this.codeModified()) return "Modified, not applied";
+    return "Valid";
+  });
+
   /**
    * The identity of the open form document.
    *
@@ -1596,7 +1659,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (kind !== previousKind) {
       // Different editor, or the first document of its kind in this session - in
       // both cases the canvas was created for exactly this document already.
-      if (this.xmlVisible()) void this.refreshXml();
+      if (this.xmlVisible()) void this.refreshCodeContent(kind as "bpmn" | "dmn");
       return;
     }
 
@@ -1623,7 +1686,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       } catch (err) {
         this.onImportError(describeError(err));
       }
-      if (this.xmlVisible()) void this.refreshXml();
+      if (this.xmlVisible()) void this.refreshCodeContent("bpmn");
       return;
     }
 
@@ -1641,7 +1704,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     } catch (err) {
       this.onImportError(describeError(err));
     }
-    if (this.xmlVisible()) void this.refreshXml();
+    if (this.xmlVisible()) void this.refreshCodeContent("dmn");
   }
 
   /** File > New File > BPMN Diagram. */
@@ -2546,7 +2609,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     this.validation.attach(modeler.get("elementRegistry"));
     this.selectedElement = modeler.get("canvas").getRootElement();
     if (this.xmlVisible()) {
-      void this.refreshXml();
+      void this.refreshCodeContent("bpmn");
     }
   }
 
@@ -2559,10 +2622,11 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   }
 
   onDiagramChanged(): void {
+    if (this.applyingCode()) return;
     this.validation.revalidate();
     this.session.markDirty();
     if (this.xmlVisible()) {
-      void this.refreshXml();
+      void this.refreshCodeContent("bpmn");
     }
   }
 
@@ -2580,7 +2644,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     } catch { /* ignore */ }
     this.restoreDmnView();
     if (this.xmlVisible()) {
-      void this.refreshXml();
+      void this.refreshCodeContent("dmn");
     }
   }
 
@@ -2621,9 +2685,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   }
 
   onDmnChanged(): void {
+    if (this.applyingCode()) return;
     this.session.markDmnDirty();
     if (this.xmlVisible()) {
-      void this.refreshXml();
+      void this.refreshCodeContent("dmn");
     }
   }
 
@@ -2663,6 +2728,11 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   onFormSchemaChanged(): void {
     const schema = this.formEditor?.saveSchema?.();
     if (schema) this.session.updateFormSchema(schema as FormJsSchema);
+    // Keep the JSON code panel in sync with the editor, but never overwrite
+    // unapplied code edits on every keystroke.
+    if (this.jsonVisible() && !this.codeModified()) {
+      void this.refreshCodeContent("form");
+    }
   }
 
   /** Whether the form's service type is locked to the selected service's type. */
@@ -2817,7 +2887,19 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.session.mode() !== "form") {
       return this.notify("The JSON Schema is only available for form documents.");
     }
-    this.jsonVisible.set(!this.jsonVisible());
+    const next = !this.jsonVisible();
+    if (!next && !this.confirmCloseIfModified()) return;
+    this.jsonVisible.set(next);
+    if (next) {
+      const schema = this.session.formDocument()?.schema;
+      const text = schema ? serializeFormSchema(schema) : "";
+      this.jsonContent.set(text);
+      this.codeBaseline.set(text);
+      this.codeIssues.set([]);
+    } else {
+      this.codeBaseline.set("");
+      this.codeIssues.set([]);
+    }
   }
 
   async toggleXml(): Promise<void> {
@@ -2825,20 +2907,27 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       return this.notify("The XML view is only available for BPMN and DMN documents.");
     }
     const next = !this.xmlVisible();
+    if (!next) {
+      if (!this.confirmCloseIfModified()) return;
+    }
     this.xmlVisible.set(next);
     if (next) {
-      await this.refreshXml();
+      const content = await this.currentContent();
+      this.xmlContent.set(content ?? "");
+      this.codeBaseline.set(this.xmlContent());
+      this.codeIssues.set([]);
+    } else {
+      this.codeBaseline.set("");
+      this.codeIssues.set([]);
     }
-  }
-
-  async refreshXml(): Promise<void> {
-    const content = await this.currentContent();
-    this.xmlContent.set(content ?? "");
   }
 
   private resetFormViews(): void {
     this.previewVisible.set(true);
     this.jsonVisible.set(false);
+    this.jsonContent.set("");
+    this.codeBaseline.set("");
+    this.codeIssues.set([]);
     this.previewWidth.set(PREVIEW_DEFAULT_WIDTH);
     this.jsonHeight.set(JSON_DEFAULT_HEIGHT);
   }
@@ -2847,6 +2936,297 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     this.xmlVisible.set(false);
     this.xmlHeight.set(JSON_DEFAULT_HEIGHT);
     this.xmlContent.set("");
+    this.codeBaseline.set("");
+    this.codeIssues.set([]);
+  }
+
+  // --------------------------------------------------------- code panels
+
+  onXmlContentChange(value: any): void {
+    this.xmlContent.set(value as string);
+  }
+
+  onJsonContentChange(value: any): void {
+    this.jsonContent.set(value as string);
+  }
+
+  /**
+   * Refresh the visible panel's text from the live model, asking first if there
+   * are unapplied edits. After a successful refresh the baseline is re-set so
+   * "modified" only reflects edits made *after* the refresh.
+   */
+  private async refreshCodeContent(kind: "bpmn" | "dmn" | "form"): Promise<void> {
+    if (this.codeModified()) {
+      const ok = window.confirm(
+        "The code panel has unapplied changes. Refresh from the diagram anyway? Your unapplied edits will be lost.",
+      );
+      if (!ok) return;
+    }
+    const content = await this.currentContent();
+    const value = content ?? "";
+    if (kind === "form") this.jsonContent.set(value);
+    else this.xmlContent.set(value);
+    this.codeBaseline.set(value);
+    this.codeIssues.set([]);
+  }
+
+  /** Close the visible code panel, prompting when there are unapplied edits. */
+  async closeCodePanel(): Promise<void> {
+    if (!this.confirmCloseIfModified()) return;
+    if (this.session.mode() === "form") this.jsonVisible.set(false);
+    else this.xmlVisible.set(false);
+    this.codeBaseline.set("");
+    this.codeIssues.set([]);
+  }
+
+  private confirmCloseIfModified(): boolean {
+    if (!this.codeModified()) return true;
+    return window.confirm("You have unapplied changes in the code panel. Close anyway?");
+  }
+
+  /**
+   * Apply the visible panel's document to the visual editor. Validates first;
+   * on failure the visual editor is left untouched and the user's text is kept.
+   */
+  async applyCodePanel(): Promise<void> {
+    const mode = this.session.mode();
+    const value = this.currentCodeValue();
+    if (!value || !value.trim()) {
+      return this.notify("Nothing to apply.");
+    }
+
+    // Validate first - never touch the visual editor on invalid input.
+    try {
+      if (mode === "form") {
+        const size = checkSize(value, "form.json");
+        if (!size.ok) { this.codeIssues.set(size.issues); return; }
+        const parsed = checkJson(value);
+        if (!parsed.ok) { this.codeIssues.set(parsed.issues); return; }
+        const form = checkFormSchema(parsed.value);
+        if (!form.ok) { this.codeIssues.set(form.issues); return; }
+      } else {
+        const fileName = mode === "bpmn" ? "diagram.bpmn" : "decision.dmn";
+        const size = checkSize(value, fileName);
+        if (!size.ok) { this.codeIssues.set(size.issues); return; }
+        const xml = checkXmlWellFormed(value);
+        if (!xml.ok) { this.codeIssues.set(xml.issues); return; }
+      }
+    } catch (err) {
+      this.codeIssues.set([{ line: 1, column: 1, message: describeError(err) }]);
+      return;
+    }
+    this.codeIssues.set([]);
+
+    this.applyingCode.set(true);
+    try {
+      if (mode === "bpmn") {
+        if (!this.modeler) return this.notify("The BPMN editor is not ready yet.");
+        // Auto-generate diagram interchange (LTR) only when the document has no
+        // DI, so pasted BPMN without bpmndi still renders. Existing DI is kept
+        // untouched.
+        let xmlToImport = value;
+        if (!hasBpmnDi(value)) {
+          try {
+            const { layoutProcess } = await import("bpmn-auto-layout");
+            xmlToImport = (await layoutProcess(value)) as string;
+          } catch (err) {
+            console.warn("BPMN auto-layout failed, importing raw XML:", err);
+          }
+        }
+        await this.modeler.importXML(xmlToImport);
+        this.validation.revalidate();
+        const serialized = await this.currentContent();
+        const finalXml = serialized ?? value;
+        this.xmlContent.set(finalXml);
+        this.codeBaseline.set(finalXml);
+        this.syncBpmnProcessId(value);
+        await this.warnBpmnCrossReferences(value);
+        this.session.markDirty();
+        this.captureTabContent(finalXml);
+        this.notify("BPMN XML applied.");
+      } else if (mode === "dmn") {
+        if (!this.dmnModeler) return this.notify("The DMN editor is not ready yet.");
+        await this.dmnModeler.importXML(value);
+        const serialized = await this.currentContent();
+        const finalXml = serialized ?? value;
+        this.xmlContent.set(finalXml);
+        this.codeBaseline.set(finalXml);
+        this.syncDmnDecisionKey(value);
+        this.session.markDmnDirty();
+        this.captureTabContent(finalXml);
+        this.notify("DMN XML applied.");
+      } else if (mode === "form") {
+        if (!this.formEditor) return this.notify("The form editor is not ready yet.");
+        const schema = JSON.parse(value) as FormJsSchema;
+        try {
+          this.formEditor.importSchema(schema);
+        } catch (err) {
+          throw err;
+        }
+        this.jsonContent.set(value);
+        this.codeBaseline.set(value);
+        this.syncFormKeyFromSchema(schema);
+        this.session.markFormDirty();
+        this.session.updateFormSchema(schema);
+        this.captureTabContent(value);
+        this.notify("Form JSON applied.");
+      }
+    } catch (err) {
+      // Import failed: keep the visual editor untouched and keep the user's text.
+      this.codeIssues.set([{ line: 1, column: 1, message: describeError(err) }]);
+      return;
+    } finally {
+      this.applyingCode.set(false);
+    }
+  }
+
+  private captureTabContent(content: string): void {
+    const tabId = this.session.activeTabId();
+    if (tabId !== null) this.session.setTabContent(tabId, content);
+  }
+
+  revertCodePanel(): void {
+    const baseline = this.codeBaseline();
+    if (!baseline) {
+      return this.notify("Nothing to revert to.");
+    }
+    if (this.session.mode() === "form") this.jsonContent.set(baseline);
+    else this.xmlContent.set(baseline);
+    this.codeIssues.set([]);
+    this.notify("Reverted to the last applied document.");
+  }
+
+  formatCodePanel(): void {
+    const mode = this.session.mode();
+    let value: string;
+    let setter: (v: string) => void;
+    let formatter: (t: string) => { ok: boolean; value?: string; issues: CodeIssue[] };
+    if (mode === "form") {
+      value = this.jsonContent();
+      setter = (v) => this.jsonContent.set(v);
+      formatter = formatJson;
+    } else if (mode === "bpmn" || mode === "dmn") {
+      value = this.xmlContent();
+      setter = (v) => this.xmlContent.set(v);
+      formatter = formatXml;
+    } else {
+      return;
+    }
+    if (!value.trim()) return;
+    const result = formatter(value);
+    if (result.ok && result.value !== undefined) {
+      setter(result.value);
+    } else {
+      this.codeIssues.set(result.issues);
+    }
+  }
+
+  /**
+   * Import a dropped/selected file into the visible code panel. Only the file
+   * type matching the current mode is accepted; the text is validated before
+   * it replaces the panel content.
+   */
+  async importCodeFiles(files: any): Promise<void> {
+    const fileList = files as FileList;
+    const file = fileList.item(0);
+    if (!file) return;
+    const name = file.name;
+    const text = await this.readFileAsText(file);
+    const size = checkSize(text, name);
+    if (!size.ok) { this.codeIssues.set(size.issues); return; }
+    const lower = name.toLowerCase();
+    const isJson = lower.endsWith(".json");
+    const isXml = lower.endsWith(".xml") || lower.endsWith(".bpmn") || lower.endsWith(".dmn");
+    const mode = this.session.mode();
+    if (isJson) {
+      if (mode !== "form") return this.notify("Open a form document before importing a .json file.");
+      const parsed = checkJson(text);
+      if (!parsed.ok) { this.codeIssues.set(parsed.issues); return; }
+      const form = checkFormSchema(parsed.value);
+      if (!form.ok) { this.codeIssues.set(form.issues); return; }
+      this.jsonContent.set(text);
+      this.codeBaseline.set(text);
+      this.codeIssues.set([]);
+      this.notify(`Imported ${name}.`);
+    } else if (isXml) {
+      if (mode !== "bpmn" && mode !== "dmn") return this.notify("Open a BPMN or DMN document before importing XML.");
+      const xml = checkXmlWellFormed(text);
+      if (!xml.ok) { this.codeIssues.set(xml.issues); }
+      this.xmlContent.set(text);
+      this.codeBaseline.set(text);
+      this.notify(`Imported ${name}.`);
+    } else {
+      this.notify("Unsupported file type (.bpmn, .dmn, .xml, .json).");
+    }
+  }
+
+  private readFileAsText(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error ?? new Error("Could not read file."));
+      reader.readAsText(file);
+    });
+  }
+
+  /** Metadata sync: keep the BPMN process id in step with `<bpmn:process @id>`. */
+  private syncBpmnProcessId(value: string): void {
+    const processId = extractProcessId(value);
+    if (!processId) return;
+    const def = this.bpmnDocument();
+    if (def && def.processId !== processId) {
+      this.session.setBpmnProcessId(processId);
+    }
+  }
+
+  /** Metadata sync: keep the DMN decision key in step with `<definitions @id>`, confirming when published. */
+  private syncDmnDecisionKey(value: string): void {
+    const dmnKey = extractDmnDefinitionsId(value);
+    if (!dmnKey) return;
+    const def = this.dmnDocument();
+    if (!def || def.dmnKey === dmnKey) return;
+    const published = def.status === "PUBLISHED" || def.deployed;
+    if (published && !window.confirm(`The decision table is published. Changing its decision key to "${dmnKey}" may break references. Continue?`)) {
+      return;
+    }
+    this.session.setDmnDecisionKey(dmnKey);
+  }
+
+  /** Metadata sync: suggest the form key from the schema `id` only when empty. */
+  private syncFormKeyFromSchema(schema: FormJsSchema): void {
+    const form = this.session.formDocument();
+    if (form && !form.formKey && schema.id) {
+      this.session.setFormKey(String(schema.id));
+    }
+  }
+
+  /**
+   * Cross-reference warning (non-blocking): a BPMN user task may reference a
+   * form (`ethio:formDefinition @formKey`) or call a decision
+   * (`ethio:calledDecision @decisionRef`) that isn't deployed yet.
+   */
+  private async warnBpmnCrossReferences(value: string): Promise<void> {
+    const formKeys = extractEthioFormKeys(value);
+    const decisionRefs = extractEthioCalledDecisionRefs(value);
+    if (!formKeys.length && !decisionRefs.length) return;
+    const warnings: string[] = [];
+    try {
+      const forms = await firstValueFrom(this.customWorkflow.listForms()).catch(() => [] as unknown[]);
+      const deployedFormKeys = new Set((forms ?? []).map((f: unknown) => (f as { formKey?: string }).formKey).filter(Boolean));
+      for (const key of formKeys) {
+        if (!deployedFormKeys.has(key)) warnings.push(`formKey "${key}" is not deployed`);
+      }
+    } catch { /* ignore - non-blocking */ }
+    try {
+      const decisions = await firstValueFrom(this.session.listCallableDecisions()).catch(() => ({ decisionIds: [] } as unknown));
+      const deployedDecisionIds = new Set((decisions as { decisionIds?: string[] }).decisionIds ?? []);
+      for (const ref of decisionRefs) {
+        if (!deployedDecisionIds.has(ref)) warnings.push(`decisionRef "${ref}" is not callable`);
+      }
+    } catch { /* ignore - non-blocking */ }
+    if (warnings.length) {
+      this.notify("BPMN references (non-blocking): " + warnings.join("; ") + ".");
+    }
   }
 
   // ------------------------------------------------------------------ splitters
