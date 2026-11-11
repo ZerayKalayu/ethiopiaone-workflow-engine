@@ -33,3 +33,4 @@ build_output.txt
 serve*.log
 .e2e-scratch/
 .serve-verify.err
+IMPLEMENTATION-SUMMARY.md
