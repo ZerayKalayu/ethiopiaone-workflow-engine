@@ -41,7 +41,7 @@ import type {
   PackageArtifacts,
   ServiceTypeOption,
 } from "../core/services/custom-workflow.service";
-import { FormJsSchema } from "../models/form.model";
+import { FormJsSchema, FormJsonSchema } from "../models/form.model";
 import { ValidationIssue } from "../models/workflow.model";
 import { BpmnSimulationService } from "../services/bpmn-simulation.service";
 import {
@@ -59,6 +59,7 @@ import {
   formatXml,
   hasBpmnDi,
   hasDmnDi,
+  prepareFormSchema,
 } from "./code-import";
 import {
   OpenedFile,
@@ -75,6 +76,8 @@ import {
   serializeFormSchema,
 } from "../services/workflow-session.service";
 import { BpmnCanvasComponent } from "./bpmn-canvas.component";
+import type { ApplyDiscardChoice, ApplyDiscardDialogData } from "./apply-discard-dialog.component";
+import { ApplyDiscardDialogComponent } from "./apply-discard-dialog.component";
 import { BindServiceDialogComponent } from "./bind-service-dialog.component";
 import { DiscardChangesDialogComponent } from "./discard-changes-dialog.component";
 import type {
@@ -277,8 +280,9 @@ function clamp(value: number, min: number, max: number): number {
       <div
         #layout
         class="layout"
-        [class.layout--with-panel]="sidePaneVisible()"
+        [class.layout--with-panel]="sidePaneVisible() && !sourceViewActive()"
         [class.layout--form]="mode === 'form'"
+        [class.layout--source-view]="sourceViewActive()"
       >
         <!--
           BPMN and DMN bring their own everything, so the row is just the canvas.
@@ -294,6 +298,7 @@ function clamp(value: number, min: number, max: number): number {
           <!-- BPMN: bpmn-js owns its palette, so the details panel is ours. -->
           <app-bpmn-canvas
             *ngIf="mode === 'bpmn'"
+            [hidden]="sourceViewActive()"
             [initialXml]="bpmnXml()"
             (modelerReady)="onModelerReady($event)"
             (selectionChanged)="onSelectionChanged($event)"
@@ -312,7 +317,7 @@ function clamp(value: number, min: number, max: number): number {
             (columnSelected)="onDmnColumnSelected($event)"
           ></app-dmn-canvas>
           <app-dmn-input-picker
-            *ngIf="mode === 'dmn'"
+            *ngIf="mode === 'dmn' && !sourceViewActive()"
             class="dmn-input-picker-float"
             [selectedClause]="activeDmnColumn()"
             [catalog]="dmnInputCatalog()"
@@ -333,6 +338,7 @@ function clamp(value: number, min: number, max: number): number {
           @if (mode === 'form') {
             @defer (on immediate) {
               <app-form-canvas
+                [hidden]="sourceViewActive()"
                 [schema]="formInput()"
                 (editorReady)="onFormEditorReady($event)"
                 (schemaChanged)="onFormSchemaChanged()"
@@ -443,7 +449,37 @@ function clamp(value: number, min: number, max: number): number {
           }
         </main>
 
-        <aside class="side-pane" *ngIf="sidePaneVisible()">
+      <!--
+        Full-panel source view (XML/JSON). Positioned absolutely on top of the
+        canvas so bpmn-js/dmn-js/form-js can always render into the canvas
+        (never display:none). The code-panel provides its own header and pinned
+        action bar; the editor stretches between them.
+        The canvas-pane is position: relative so this absolutely positioned pane
+        fills it exactly.
+      -->
+        @if (sourceViewActive()) {
+          <div class="source-view-pane">
+            <app-code-panel
+              [title]="sourceViewTitle()"
+              [kind]="sourceViewKind()"
+              [language]="sourceViewLanguage()"
+              [value]="currentCodeValue()"
+              [issues]="codeIssues()"
+              [modified]="codeModified()"
+              [statusText]="codeStatusText()"
+              [readOnly]="isReadOnly()"
+              [onUserEdit]="onUserEdit"
+              (close)="switchToDiagram()"
+              (apply)="applyCodePanel()"
+              (revert)="revertCodePanel()"
+              (format)="formatCodePanel()"
+              (importFiles)="importCodeFiles($event)"
+              (valueChange)="onCodeContentChange($event)"
+            ></app-code-panel>
+          </div>
+        }
+
+        <aside class="side-pane" *ngIf="sidePaneVisible() && !sourceViewActive()">
           <mat-tab-group
             animationDuration="150ms"
             [(selectedIndex)]="tabIndex"
@@ -483,67 +519,6 @@ function clamp(value: number, min: number, max: number): number {
         form-js code into the initial bundle. It is re-created on every open, so
         it always mirrors the current document.
       -->
-      @if (mode === 'form' && jsonVisible()) {
-        <div class="json-pane" [style.height.px]="jsonHeight()">
-          <div
-            class="splitter splitter--horizontal"
-            role="separator"
-            aria-orientation="horizontal"
-            matTooltip="Drag to resize"
-            matTooltipPosition="left"
-            (pointerdown)="startJsonResize($event)"
-          ></div>
-          <app-code-panel
-            [title]="'Form JSON'"
-            [kind]="'form'"
-            [language]="'json'"
-            [value]="jsonContent()"
-            [issues]="codeIssues()"
-            [modified]="codeModified()"
-            [statusText]="codeStatusText()"
-            (close)="closeCodePanel()"
-            (apply)="applyCodePanel()"
-            (revert)="revertCodePanel()"
-            (format)="formatCodePanel()"
-            (importFiles)="importCodeFiles($event)"
-            (valueChange)="onJsonContentChange($event)"
-          ></app-code-panel>
-        </div>
-      }
-
-      <!--
-        XML toggle: formatted XML of the active BPMN diagram or DMN decision table,
-        docked above the bottom bar with height resizing - matching Camunda Modeler
-        and the Form JSON panel.
-      -->
-      @if ((mode === 'bpmn' || mode === 'dmn') && xmlVisible()) {
-        <div class="xml-pane" [style.height.px]="xmlHeight()">
-          <div
-            class="splitter splitter--horizontal"
-            role="separator"
-            aria-orientation="horizontal"
-            matTooltip="Drag to resize"
-            matTooltipPosition="left"
-            (pointerdown)="startXmlResize($event)"
-          ></div>
-          <app-code-panel
-            [value]="xmlContent()"
-            [title]="mode === 'bpmn' ? 'BPMN 2.0 XML' : 'DMN 1.3 XML'"
-            [kind]="mode === 'bpmn' ? 'bpmn' : 'dmn'"
-            [language]="'xml'"
-            [issues]="codeIssues()"
-            [modified]="codeModified()"
-            [statusText]="codeStatusText()"
-            (close)="closeCodePanel()"
-            (apply)="applyCodePanel()"
-            (revert)="revertCodePanel()"
-            (format)="formatCodePanel()"
-            (importFiles)="importCodeFiles($event)"
-            (valueChange)="onXmlContentChange($event)"
-          ></app-code-panel>
-        </div>
-      }
-
       <!--
         Form documents are anchored to a catalog service, which the backend
         requires before the first deploy. In BPMN/DMN mode that belongs in the
@@ -560,23 +535,34 @@ function clamp(value: number, min: number, max: number): number {
         <button mat-stroked-button type="button" (click)="loadServerForm(pub.id)">Open current v{{ pub.version }}</button>
       </div>
       <div class="form-meta" *ngIf="mode === 'form' && formDocument() as form">
-        <button
-          mat-stroked-button
-          color="primary"
-          class="json-toggle"
-          [class.json-toggle--active]="jsonVisible()"
-          [matTooltip]="
-            jsonVisible()
-              ? 'Hide the JSON Schema of the form definition'
-              : 'Show the JSON Schema of the form definition'
-          "
-          matTooltipPosition="above"
-          (click)="toggleJson()"
-        >
-          <mat-icon>data_object</mat-icon>
-          JSON
-        </button>
-
+        <div role="tablist" class="view-tabs">
+          <button
+            role="tab"
+            [attr.aria-selected]="currentViewMode() === 'diagram'"
+            [class.view-tab--active]="currentViewMode() === 'diagram'"
+            [matTooltip]="
+              currentViewMode() === 'diagram'
+                ? 'Switch to the JSON source view'
+                : 'Switch back to the form designer'
+            "
+            (click)="switchToDiagram()"
+          >
+            <mat-icon>view_list</mat-icon> Designer
+          </button>
+          <button
+            role="tab"
+            [attr.aria-selected]="currentViewMode() === 'source'"
+            [class.view-tab--active]="currentViewMode() === 'source'"
+            [matTooltip]="
+              currentViewMode() === 'source'
+                ? 'Switch back to the form designer'
+                : 'Switch to the JSON source view'
+            "
+            (click)="switchToSource()"
+          >
+            <mat-icon>code</mat-icon> JSON
+          </button>
+        </div>
         <mat-divider vertical></mat-divider>
 
         <app-service-picker
@@ -671,9 +657,34 @@ function clamp(value: number, min: number, max: number): number {
       -->
       <!-- DMN bottom bar -->
       <div class="form-meta" *ngIf="mode === 'dmn' && dmnDocument() as dmn">
-        <button mat-stroked-button color="primary" class="xml-toggle" [class.xml-toggle--active]="xmlVisible()" (click)="toggleXml()">
-          <mat-icon>code</mat-icon> XML
-        </button>
+        <div role="tablist" class="view-tabs">
+          <button
+            role="tab"
+            [attr.aria-selected]="currentViewMode() === 'diagram'"
+            [class.view-tab--active]="currentViewMode() === 'diagram'"
+            [matTooltip]="
+              currentViewMode() === 'diagram'
+                ? 'Switch to the XML source view'
+                : 'Switch back to the decision table'
+            "
+            (click)="switchToDiagram()"
+          >
+            <mat-icon>view_list</mat-icon> Diagram
+          </button>
+          <button
+            role="tab"
+            [attr.aria-selected]="currentViewMode() === 'source'"
+            [class.view-tab--active]="currentViewMode() === 'source'"
+            [matTooltip]="
+              currentViewMode() === 'source'
+                ? 'Switch back to the decision table'
+                : 'Switch to the XML source view'
+            "
+            (click)="switchToSource()"
+          >
+            <mat-icon>code</mat-icon> XML
+          </button>
+        </div>
         <mat-divider vertical></mat-divider>
         <span class="form-meta__key">Decision key: {{ dmn.dmnKey || dmn.decisionTableId }}</span>
         <span class="form-meta__status" [class.form-meta__status--published]="dmn.status === 'PUBLISHED' || dmn.deployed">
@@ -688,27 +699,45 @@ function clamp(value: number, min: number, max: number): number {
 
       <!-- BPMN bottom status bar -->
       <div class="diagram-meta" *ngIf="mode === 'bpmn'">
-        <button
-          mat-stroked-button
-          color="primary"
-          class="xml-toggle"
-          [class.xml-toggle--active]="xmlVisible()"
-          [matTooltip]="
-            xmlVisible()
-              ? ('Hide ' + (mode === 'bpmn' ? 'BPMN 2.0' : 'DMN 1.3') + ' XML')
-              : ('Show ' + (mode === 'bpmn' ? 'BPMN 2.0' : 'DMN 1.3') + ' XML')
-          "
-          matTooltipPosition="above"
-          (click)="toggleXml()"
-        >
-          <mat-icon>code</mat-icon>
-          XML
-        </button>
-
+        <div role="tablist" class="view-tabs">
+          <button
+            role="tab"
+            [attr.aria-selected]="currentViewMode() === 'diagram'"
+            [class.view-tab--active]="currentViewMode() === 'diagram'"
+            [matTooltip]="
+              currentViewMode() === 'diagram'
+                ? 'Switch to the XML source view'
+                : 'Switch back to the diagram'
+            "
+            (click)="switchToDiagram()"
+          >
+            <mat-icon>view_list</mat-icon> Diagram
+          </button>
+          <button
+            role="tab"
+            [attr.aria-selected]="currentViewMode() === 'source'"
+            [class.view-tab--active]="currentViewMode() === 'source'"
+            [matTooltip]="
+              currentViewMode() === 'source'
+                ? 'Switch back to the diagram'
+                : 'Switch to the XML source view'
+            "
+            (click)="switchToSource()"
+          >
+            <mat-icon>code</mat-icon> XML
+          </button>
+          <button
+            mat-icon-button
+            matTooltip="Paste XML from clipboard and switch to diagram"
+            (click)="pasteXmlFromClipboard()"
+          >
+            <mat-icon>content_paste</mat-icon>
+          </button>
+        </div>
         <mat-divider vertical></mat-divider>
 
         <span class="diagram-meta__hint">
-          {{ mode === 'bpmn' ? 'BPMN 2.0 process diagram' : 'DMN 1.3 decision requirements diagram' }}
+          {{ viewCaption() }}
         </span>
       </div>
     </ng-container>
@@ -733,6 +762,7 @@ function clamp(value: number, min: number, max: number): number {
         display: grid;
         grid-template-columns: 1fr;
         grid-template-rows: minmax(0, 1fr);
+        position: relative;
       }
       .layout--with-panel {
         grid-template-columns: 1fr 340px;
@@ -1044,6 +1074,70 @@ function clamp(value: number, min: number, max: number): number {
       .spacer {
         flex: 1;
       }
+
+      /* Source view: full-panel code editor absolutely positioned on top of the
+         canvas so bpmn-js/dmn-js can always render into the canvas behind it. */
+      .source-view-pane {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: #fff;
+        z-index: 2;
+      }
+      .source-view-pane app-code-panel {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      /* View tab strip at bottom-left: Diagram / XML (or JSON). */
+      .view-tabs {
+        display: flex;
+        align-items: center;
+        gap: 0;
+        flex: 0 0 auto;
+      }
+      .view-tabs [role="tab"] {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 14px;
+        font-size: 12px;
+        color: rgba(0, 0, 0, 0.7);
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        cursor: pointer;
+        outline: none;
+      }
+      .view-tabs [role="tab"]:hover {
+        background: rgba(0, 0, 0, 0.04);
+      }
+      .view-tabs [role="tab"][aria-selected="true"],
+      .view-tabs [role="tab"].view-tab--active {
+        color: #1976d2;
+        font-weight: 600;
+        border-bottom: 2px solid #1976d2;
+        background: rgba(63, 81, 181, 0.08);
+      }
+      .view-tabs [role="tab"] mat-icon {
+        font-size: 18px;
+        width: 18px;
+        height: 18px;
+      }
+
+      /* Caption next to the view tabs. */
+      .view-tabs__caption {
+        font-size: 12px;
+        color: rgba(0, 0, 0, 0.7);
+        white-space: nowrap;
+        margin-left: 12px;
+      }
+
+      /* When source view is active, the layout still fills the screen but the
+         canvas is hidden via [hidden]. The source-view-pane fills the canvas-pane. */
     `,
   ],
 })
@@ -1178,8 +1272,49 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   /** Set while the page is applying code to a modeler, to suppress re-refresh. */
   private readonly applyingCode = signal(false);
 
+  /** Per-tab view mode: "diagram" (visual editor) or "source" (XML/JSON code view). */
+  readonly tabViewModes = signal<Record<string, "diagram" | "source">>({});
+
+  /** Per-tab unapplied code content, so switching tabs preserves pending edits. */
+  readonly tabUnappliedCode = signal<Record<string, string>>({});
+
+  /** Set after switchToDiagram() successfully imports code, so reloadCanvasForActiveTab
+   *  skips re-importing the (stale) session XML over the freshly imported content. */
+  private readonly skipCanvasReload = signal<boolean>(false);
+
+  /** Whether the active tab's editor is in source view. */
+  readonly sourceViewActive = computed(() => {
+    const id = this.session.activeTabId();
+    return id ? this.tabViewModes()[id] === "source" : false;
+  });
+
+  /** The active tab's current view mode. */
+  readonly currentViewMode = computed(() => {
+    const id = this.session.activeTabId();
+    return id ? (this.tabViewModes()[id] ?? "diagram") : "diagram";
+  });
+
+  /** Whether the current artifact is published/read-only. */
+  readonly isReadOnly = computed(() => this.workflowStatus() === "PUBLISHED");
+
+  /** Label for the source tab, depends on mode. */
+  readonly sourceTabLabel = computed(() => {
+    const mode = this.session.mode();
+    if (mode === "form") return "JSON";
+    return "XML";
+  });
+
+  /** Caption text shown next to the view tabs, reflects the active view. */
+  readonly viewCaption = computed(() => {
+    const mode = this.session.mode();
+    const isSource = this.sourceViewActive();
+    if (mode === "form") return isSource ? "Form JSON" : "Form designer";
+    if (mode === "dmn") return isSource ? "DMN 1.3 XML" : "DMN 1.3 decision requirements diagram";
+    return isSource ? "BPMN 2.0 XML" : "BPMN 2.0 process diagram";
+  });
+
   /** The text currently shown in the visible code panel, or "" when none is open. */
-  private currentCodeValue(): string {
+  currentCodeValue(): string {
     const mode = this.session.mode();
     if (mode === "form") return this.jsonContent();
     if (mode === "bpmn" || mode === "dmn") return this.xmlContent();
@@ -1485,6 +1620,15 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   @HostListener("window:keydown", ["$event"])
   onGlobalKeydown(event: KeyboardEvent): void {
     const ctrl = event.ctrlKey || event.metaKey;
+    // Ctrl+Alt+X toggles Diagram / Source view.
+    if (ctrl && event.altKey && event.key.toLowerCase() === "x") {
+      event.preventDefault();
+      if (this.session.mode() === "form" || this.session.mode() === "bpmn" || this.session.mode() === "dmn") {
+        if (this.sourceViewActive()) void this.switchToDiagram();
+        else void this.switchToSource();
+      }
+      return;
+    }
     if (!ctrl || event.altKey || this.session.mode() === null) return;
     if (event.key.toLowerCase() !== "s") return;
     event.preventDefault();
@@ -1558,9 +1702,40 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   async activateTab(id: string): Promise<void> {
     if (id === this.session.activeTabId()) return;
 
+    // Save the outgoing tab's view mode and any unapplied code.
+    const outgoingId = this.session.activeTabId();
+    if (outgoingId !== null) {
+      this.tabViewModes.update((m) => ({ ...m, [outgoingId]: this.currentViewMode() }));
+      const code = this.session.mode() === "form" ? this.jsonContent() : this.xmlContent();
+      if (code && code.trim()) {
+        this.tabUnappliedCode.update((c) => ({ ...c, [outgoingId]: code }));
+      }
+    }
+
     await this.captureActiveTab();
     const previousKind = this.session.mode();
     if (!this.session.activateTab(id)) return;
+
+    // Restore the incoming tab's view mode. If it was in source view, restore
+    // its unapplied code into the editor signals.
+    const incomingMode = this.tabViewModes()[id] ?? "diagram";
+    if (incomingMode === "source") {
+      const savedCode = this.tabUnappliedCode()[id];
+      if (savedCode !== undefined) {
+        const mode = this.session.mode();
+        if (mode === "form") {
+          this.jsonContent.set(savedCode);
+        } else {
+          this.xmlContent.set(savedCode);
+        }
+        this.codeBaseline.set(savedCode);
+        this.codeIssues.set([]);
+      } else {
+        // No saved code yet: generate from the current in-memory diagram.
+        void this.switchToSource();
+      }
+    }
+
     await this.reloadCanvasForActiveTab(previousKind);
   }
 
@@ -1591,6 +1766,16 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
     const wasActive = id === this.session.activeTabId();
     const previousKind = this.session.mode();
+
+    // Clean up per-tab state for the closed tab.
+    this.tabViewModes.update((m) => {
+      const { [id]: _, ...rest } = m;
+      return rest;
+    });
+    this.tabUnappliedCode.update((c) => {
+      const { [id]: _, ...rest } = c;
+      return rest;
+    });
 
     if (wasActive) await this.captureActiveTab();
     this.session.closeTab(id);
@@ -1650,16 +1835,28 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    * the stored XML would silently undo their edits on every switch.</p>
    */
   private async reloadCanvasForActiveTab(previousKind: WorkflowFileKind | null): Promise<void> {
+    // If switchToDiagram() just imported code into the live editor, skip the
+    // re-import here so it doesn't overwrite the fresh content with stale
+    // session XML.
+    if (this.skipCanvasReload()) {
+      this.skipCanvasReload.set(false);
+      return;
+    }
+
     const kind = this.session.mode();
     if (kind === null) return;
 
     // A new document was picked: the selection belonged to the old one.
     this.selectedElement = null;
 
+    // If the active tab is in source view, the canvas is hidden; nothing to
+    // (re)import into it. The source view already has its code.
+    if (this.sourceViewActive()) return;
+
     if (kind !== previousKind) {
       // Different editor, or the first document of its kind in this session - in
       // both cases the canvas was created for exactly this document already.
-      if (this.xmlVisible()) void this.refreshCodeContent(kind as "bpmn" | "dmn");
+      if (!this.sourceViewActive()) void this.refreshCodeContent(kind as "bpmn" | "dmn");
       return;
     }
 
@@ -1678,6 +1875,8 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       if (!xml.trim() || !this.modeler) return;
       try {
         await this.modeler.importXML(xml);
+        // Canvas was hidden while in source view; resize so it renders correctly.
+        this.onReturnToDiagram();
         this.modeler.get("canvas").zoom("fit-viewport");
         // Re-anchor the properties panel the way a fresh import would: the old
         // selection is gone, so the diagram root is what is on offer.
@@ -1686,7 +1885,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       } catch (err) {
         this.onImportError(describeError(err));
       }
-      if (this.xmlVisible()) void this.refreshCodeContent("bpmn");
+      if (!this.sourceViewActive()) void this.refreshCodeContent("bpmn");
       return;
     }
 
@@ -1697,6 +1896,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     try {
       const { warnings } = await this.dmnModeler.importXML(dmnXml);
       if (warnings?.length) console.warn("DMN import warnings:", warnings);
+      this.onReturnToDiagram();
       this.dmnViewer()?.get?.("canvas")?.zoom?.("fit-viewport");
       // `importXML` reopens the view the *manager* was last on, which on a
       // same-kind switch is the tab we just left; open this tab's own view.
@@ -1704,7 +1904,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     } catch (err) {
       this.onImportError(describeError(err));
     }
-    if (this.xmlVisible()) void this.refreshCodeContent("dmn");
+    if (!this.sourceViewActive()) void this.refreshCodeContent("dmn");
   }
 
   /** File > New File > BPMN Diagram. */
@@ -2046,6 +2246,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    * document is written to its own file, exactly as before.
    */
   async saveWorkflow(): Promise<void> {
+    if (!(await this.ensureCodeApplied())) return;
     if (this.session.serviceBinding()) {
       await this.saveWorkflowDraft();
       return;
@@ -2055,6 +2256,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   /** File > Save File / unbound toolbar Save. Writes the active document to its file. */
   async saveToFile(): Promise<void> {
+    if (!(await this.ensureCodeApplied())) return;
     const content = await this.currentContent();
     if (content === null) return;
     try {
@@ -2067,6 +2269,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   /** File > Save File As… */
   async saveAs(): Promise<void> {
+    if (!(await this.ensureCodeApplied())) return;
     const content = await this.currentContent();
     if (content === null) return;
     try {
@@ -2204,6 +2407,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.session.mode() !== "bpmn") {
       return this.notify("Open the BPMN diagram first - the process model deploys from the diagram.");
     }
+    if (!(await this.ensureCodeApplied())) return;
     const bpmn = this.session.bpmnDocument();
     if (!bpmn) return this.notify("No BPMN document is open.");
     const bpmnXml = await this.currentContent();
@@ -2372,6 +2576,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    */
   async publishWorkflow(): Promise<void> {
     if (this.lifecycleBusy()) return;
+    if (!(await this.ensureCodeApplied())) return;
 
     if (!this.session.serviceBinding()) {
       return this.deployProcessModel();
@@ -2523,6 +2728,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.session.mode() !== "dmn") {
       return this.notify("Open a DMN decision table first.");
     }
+    if (!(await this.ensureCodeApplied())) return;
     const xml = await this.currentContent();
     if (xml === null) return;
     this.session.deployDmn(xml).subscribe({
@@ -2534,10 +2740,11 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     });
   }
 
-  publishDmn(): void {
+  async publishDmn(): Promise<void> {
     if (this.session.mode() !== "dmn") {
       return this.notify("Open a DMN decision table first.");
     }
+    if (!(await this.ensureCodeApplied())) return;
     this.session.publishDmn().subscribe({
       next: (def) => this.notify(`Decision table active as ${def.dmnKey ?? "graph"} v${def.version}.`),
       error: (err: unknown) => this.notify(`Could not publish the decision table: ${describeError(err)}`),
@@ -2563,13 +2770,14 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
       });
   }
 
-  deployForm(): void {
+  async deployForm(): Promise<void> {
     if (this.session.mode() !== "form") {
       return this.notify("Open a form first.");
     }
     if (this.session.formDocument()?.status === "RETIRED") {
       return this.notify("This version is retired and read-only. Open the current draft to make changes.");
     }
+    if (!(await this.ensureCodeApplied())) return;
     const validation = this.session.validateFormForPublish();
     if (!validation.valid) {
       return this.notify(`Cannot save: ${validation.errors.join("; ")}`);
@@ -2887,39 +3095,438 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.session.mode() !== "form") {
       return this.notify("The JSON Schema is only available for form documents.");
     }
-    const next = !this.jsonVisible();
-    if (!next && !this.confirmCloseIfModified()) return;
-    this.jsonVisible.set(next);
-    if (next) {
-      const schema = this.session.formDocument()?.schema;
-      const text = schema ? serializeFormSchema(schema) : "";
-      this.jsonContent.set(text);
-      this.codeBaseline.set(text);
-      this.codeIssues.set([]);
-    } else {
-      this.codeBaseline.set("");
-      this.codeIssues.set([]);
-    }
+    void this.switchToSource();
   }
 
   async toggleXml(): Promise<void> {
     if (this.session.mode() !== "bpmn" && this.session.mode() !== "dmn") {
       return this.notify("The XML view is only available for BPMN and DMN documents.");
     }
-    const next = !this.xmlVisible();
-    if (!next) {
-      if (!this.confirmCloseIfModified()) return;
+    void this.switchToSource();
+  }
+
+  /** Paste XML from clipboard, switch to source view, then to diagram. */
+  async pasteXmlFromClipboard(): Promise<void> {
+    try {
+      const text = await navigator.clipboard.readText();
+      // Set the XML content directly, bypassing CodeMirror valueChange sync issues
+      if (this.session.mode() === "bpmn") {
+        this.xmlContent.set(text);
+      } else if (this.session.mode() === "dmn") {
+        this.xmlContent.set(text);
+      } else if (this.session.mode() === "form") {
+        this.jsonContent.set(text);
+      }
+      // Switch to source view, then to diagram to create the new diagram.
+      // Await the mode write so Angular has rendered the source pane before the
+      // import runs; switchToDiagram() reads the content we just set, so the
+      // clipboard text is what gets imported (not a stale serialisation).
+      const id = this.session.activeTabId();
+      if (id !== null) {
+        this.tabViewModes.update((m) => ({ ...m, [id]: "source" }));
+      }
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await this.switchToDiagram();
+    } catch (err) {
+      this.notify("Could not read from clipboard: " + describeError(err));
     }
-    this.xmlVisible.set(next);
-    if (next) {
-      const content = await this.currentContent();
-      this.xmlContent.set(content ?? "");
-      this.codeBaseline.set(this.xmlContent());
-      this.codeIssues.set([]);
+  }
+
+  // --------------------------------------------------------- source view
+
+  /** Title for the source view header, depends on mode. */
+  sourceViewTitle(): string {
+    const mode = this.session.mode();
+    if (mode === "form") return "Form JSON";
+    if (mode === "dmn") return "DMN 1.3 XML";
+    return "BPMN 2.0 XML";
+  }
+
+  /** Document kind for the code panel. */
+  sourceViewKind(): "bpmn" | "dmn" | "form" {
+    return this.session.mode() as "bpmn" | "dmn" | "form";
+  }
+
+  /** Language for the code editor. */
+  sourceViewLanguage(): "xml" | "json" {
+    return this.session.mode() === "form" ? "json" : "xml";
+  }
+
+  /**
+   * Switch the active tab to the source (XML/JSON) view. Generates the code
+   * from the current in-memory diagram, including unsaved changes.
+   */
+  async switchToSource(): Promise<void> {
+    const id = this.session.activeTabId();
+    if (id === null) return;
+    const mode = this.session.mode();
+    if (mode !== "bpmn" && mode !== "dmn" && mode !== "form") {
+      return this.notify("The source view is not available for this document type.");
+    }
+
+    // Remember this tab is in source view.
+    this.tabViewModes.update((m) => ({ ...m, [id]: "source" }));
+
+    // Generate code from the current in-memory diagram (includes unsaved changes).
+    const content = await this.currentContent();
+    const text = content ?? "";
+    if (mode === "form") {
+      this.jsonContent.set(text);
     } else {
-      this.codeBaseline.set("");
-      this.codeIssues.set([]);
+      this.xmlContent.set(text);
     }
+    this.codeBaseline.set(text);
+    this.codeIssues.set([]);
+  }
+
+  /**
+   * Switch the active tab back to the diagram view.
+   *
+   * Always imports the code-panel text into the live editor — no explicit
+   * Apply click required. This matches Camunda Modeler's behaviour: toggling
+   * to the diagram renders whatever is in the code panel.
+   *
+   * If the code text equals the baseline (no edits since opening the code
+   * view), the import is still performed but bpmn-js/dmn-js produce the same
+   * diagram, so zoom/scroll/selection are effectively preserved.
+   *
+   * On import failure the switch is cancelled and the user stays in the code
+   * view with a visible error banner.
+   */
+  async switchToDiagram(): Promise<void> {
+    const id = this.session.activeTabId();
+    if (id === null) return;
+
+    const mode = this.session.mode();
+    if (mode !== "bpmn" && mode !== "dmn" && mode !== "form") {
+      return this.notify("The diagram view is not available for this document type.");
+    }
+
+    const value = this.currentCodeValue();
+    if (!value || !value.trim()) {
+      return this.notify("Nothing to apply.");
+    }
+    if (this.isReadOnly()) {
+      return this.notify("This artifact is published and read-only; edits cannot be applied.");
+    }
+
+    // Validate first - never touch the visual editor on invalid input.
+    try {
+      if (mode === "form") {
+        const size = checkSize(value, "form.json");
+        if (!size.ok) { this.codeIssues.set(size.issues); return; }
+        const parsed = checkJson(value);
+        if (!parsed.ok) { this.codeIssues.set(parsed.issues); return; }
+        const form = checkFormSchema(parsed.value);
+        if (!form.ok) { this.codeIssues.set(form.issues); return; }
+      } else {
+        const fileName = mode === "bpmn" ? "diagram.bpmn" : "decision.dmn";
+        const size = checkSize(value, fileName);
+        if (!size.ok) { this.codeIssues.set(size.issues); return; }
+        const xml = checkXmlWellFormed(value);
+        if (!xml.ok) { this.codeIssues.set(xml.issues); return; }
+      }
+    } catch (err) {
+      this.codeIssues.set([{ line: 1, column: 1, message: describeError(err) }]);
+      return;
+    }
+    this.codeIssues.set([]);
+
+    // After successful import, set skipCanvasReload to prevent re-importing
+    // stale session XML in reloadCanvasForActiveTab during tab switches.
+    this.skipCanvasReload.set(true);
+
+    // Remove the covering code panel so the canvas is visible.
+    this.tabViewModes.update((m) => ({ ...m, [id]: "diagram" }));
+
+    // First macrotask: Angular runs change detection → canvas becomes visible.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    // Second macrotask: DOM is updated, canvas.visible → resized() works.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+    // Import into the now-visible canvas. canvas.resized() forces bpmn-js to
+    // recalculate dimensions after the canvas was hidden (display:none).
+    this.applyingCode.set(true);
+    try {
+      if (mode === "bpmn") {
+        if (!this.modeler) return this.notify("The BPMN editor is not ready yet.");
+        const canvas = this.modeler.get("canvas");
+        // Force dimension recalculation after canvas was hidden (display:none).
+        canvas.resized();
+        let xmlToImport = value;
+        if (!hasBpmnDi(value)) {
+          try {
+            const { layoutProcess } = await import("bpmn-auto-layout");
+            xmlToImport = (await layoutProcess(value)) as string;
+          } catch (err) {
+            console.warn("BPMN auto-layout failed, importing raw XML:", err);
+          }
+        }
+        const importResult = await this.modeler.importXML(xmlToImport);
+        if (importResult?.warnings?.length) {
+          console.warn("BPMN import warnings:", importResult.warnings);
+        }
+        canvas.zoom("fit-viewport");
+        this.validation.revalidate();
+        const serialized = await this.currentContent();
+        const finalXml = serialized ?? value;
+        this.xmlContent.set(finalXml);
+        this.codeBaseline.set(finalXml);
+        this.syncBpmnProcessId(value);
+        await this.warnBpmnCrossReferences(value);
+        this.session.markDirty();
+        this.captureTabContent(finalXml);
+        this.notify("BPMN XML applied.");
+      } else if (mode === "dmn") {
+        if (!this.dmnModeler) return this.notify("The DMN editor is not ready yet.");
+        await this.dmnModeler.importXML(value);
+        const serialized = await this.currentContent();
+        const finalXml = serialized ?? value;
+        this.xmlContent.set(finalXml);
+        this.codeBaseline.set(finalXml);
+        this.syncDmnDecisionKey(value);
+        this.session.markDmnDirty();
+        this.captureTabContent(finalXml);
+        this.notify("DMN XML applied.");
+      } else if (mode === "form") {
+        if (!this.formEditor) return this.notify("The form editor is not ready yet.");
+        const parsed = JSON.parse(value) as unknown;
+        const schema = prepareFormSchema(parsed);
+        if (!schema) {
+          this.codeIssues.set([{ line: 1, column: 1, message: "Not a recognised form document (expected a form-js schema with \"components\" or a Malam JSON Schema with \"properties\")." }]);
+          return;
+        }
+        try {
+          this.formEditor.importSchema(schema);
+        } catch (err) {
+          throw err;
+        }
+        this.jsonContent.set(value);
+        this.codeBaseline.set(value);
+        this.syncFormKeyFromSchema(schema);
+        this.session.markFormDirty();
+        this.session.updateFormSchema(schema);
+        this.captureTabContent(value);
+        this.notify("Form JSON applied.");
+      }
+    } catch (err) {
+      // Import failed: keep the visual editor untouched and keep the user's text.
+      // Restore the source view so the user can fix the XML in place.
+      this.tabViewModes.update((m) => ({ ...m, [id]: "source" }));
+      const warnings = (err as { warnings?: unknown[] } | null)?.warnings;
+      const warningText = Array.isArray(warnings) && warnings.length
+        ? ` Warnings: ${warnings.map((w) => String(w)).join("; ")}`
+        : "";
+      this.codeIssues.set([{ line: 1, column: 1, message: `${describeError(err)}${warningText}`.trim() }]);
+      return;
+    } finally {
+      this.applyingCode.set(false);
+    }
+
+    this.onReturnToDiagram();
+  }
+
+  /**
+   * Shared import routine for all three editor types (BPMN, DMN, Form).
+   * Validates first, then imports into the live editor.
+   *
+   * Returns true on success, false on failure (user stays in code view).
+   */
+  private async importCodeIntoEditor(): Promise<boolean> {
+    const mode = this.session.mode();
+    const value = this.currentCodeValue();
+    if (!value || !value.trim()) {
+      return this.notify("Nothing to apply.") as unknown as boolean;
+    }
+
+    if (this.isReadOnly()) {
+      return this.notify("This artifact is published and read-only; edits cannot be applied.") as unknown as boolean;
+    }
+
+    // ------------------------------------------------------------------ validate
+    try {
+      if (mode === "form") {
+        const size = checkSize(value, "form.json");
+        if (!size.ok) { this.codeIssues.set(size.issues); return false; }
+        const parsed = checkJson(value);
+        if (!parsed.ok) { this.codeIssues.set(parsed.issues); return false; }
+        const form = checkFormSchema(parsed.value);
+        if (!form.ok) { this.codeIssues.set(form.issues); return false; }
+      } else {
+        const fileName = mode === "bpmn" ? "diagram.bpmn" : "decision.dmn";
+        const size = checkSize(value, fileName);
+        if (!size.ok) { this.codeIssues.set(size.issues); return false; }
+        const xml = checkXmlWellFormed(value);
+        if (!xml.ok) { this.codeIssues.set(xml.issues); return false; }
+      }
+    } catch (err) {
+      this.codeIssues.set([{ line: 1, column: 1, message: describeError(err) }]);
+      return false;
+    }
+    this.codeIssues.set([]);
+
+    // ------------------------------------------------------------------ import
+    this.applyingCode.set(true);
+    try {
+      if (mode === "bpmn") {
+        if (!this.modeler) return this.notify("The BPMN editor is not ready yet.") as unknown as boolean;
+        let xmlToImport = value;
+        if (!hasBpmnDi(value)) {
+          try {
+            const { layoutProcess } = await import("bpmn-auto-layout");
+            xmlToImport = (await layoutProcess(value)) as string;
+          } catch (err) {
+            console.warn("BPMN auto-layout failed, importing raw XML:", err);
+          }
+        }
+        const applyImportResult = await this.modeler.importXML(xmlToImport);
+        if (applyImportResult?.warnings?.length) {
+          console.warn("BPMN import warnings:", applyImportResult.warnings);
+        }
+        const applyCanvas = this.modeler.get("canvas");
+        // The canvas is hidden while the source view is on screen; force a
+        // resize before rendering, or bpmn-js measures a 0x0 container.
+        applyCanvas.resized();
+        applyCanvas.zoom("fit-viewport");
+        this.validation.revalidate();
+        const serialized = await this.currentContent();
+        const finalXml = serialized ?? value;
+        this.xmlContent.set(finalXml);
+        this.codeBaseline.set(finalXml);
+        this.syncBpmnProcessId(value);
+        await this.warnBpmnCrossReferences(value);
+        this.session.markDirty();
+        this.captureTabContent(finalXml);
+        this.notify("BPMN XML applied.");
+      } else if (mode === "dmn") {
+        if (!this.dmnModeler) return this.notify("The DMN editor is not ready yet.") as unknown as boolean;
+        await this.dmnModeler.importXML(value);
+        const serialized = await this.currentContent();
+        const finalXml = serialized ?? value;
+        this.xmlContent.set(finalXml);
+        this.codeBaseline.set(finalXml);
+        this.syncDmnDecisionKey(value);
+        this.session.markDmnDirty();
+        this.captureTabContent(finalXml);
+        this.notify("DMN XML applied.");
+      } else if (mode === "form") {
+        if (!this.formEditor) return this.notify("The form editor is not ready yet.") as unknown as boolean;
+        const parsed = JSON.parse(value) as unknown;
+        const schema = prepareFormSchema(parsed);
+        if (!schema) {
+          this.codeIssues.set([{ line: 1, column: 1, message: "Not a recognised form document (expected a form-js schema with \"components\" or a Malam JSON Schema with \"properties\")." }]);
+          return false;
+        }
+        try {
+          this.formEditor.importSchema(schema);
+        } catch (err) {
+          throw err;
+        }
+        this.jsonContent.set(value);
+        this.codeBaseline.set(value);
+        this.syncFormKeyFromSchema(schema);
+        this.session.markFormDirty();
+        this.session.updateFormSchema(schema);
+        this.captureTabContent(value);
+        this.notify("Form JSON applied.");
+      }
+    } catch (err) {
+      // Import failed: keep the visual editor untouched and keep the user's text.
+      const warnings = (err as { warnings?: unknown[] } | null)?.warnings;
+      const warningText = Array.isArray(warnings) && warnings.length
+        ? ` Warnings: ${warnings.map((w) => String(w)).join("; ")}`
+        : "";
+      this.codeIssues.set([{ line: 1, column: 1, message: `${describeError(err)}${warningText}`.trim() }]);
+      return false;
+    } finally {
+      this.applyingCode.set(false);
+    }
+
+    // On success, hand control back to the visual editor so the applied
+    // document is actually rendered: switch the tab to the diagram view and let
+    // bpmn-js/dmn-js re-measure + fit the freshly imported diagram.
+    const appliedId = this.session.activeTabId();
+    if (appliedId !== null) {
+      this.tabViewModes.update((m) => ({ ...m, [appliedId]: "diagram" }));
+    }
+    this.onReturnToDiagram();
+    return true;
+  }
+
+  /**
+   * Prompt the user with Apply / Discard / Cancel when leaving the source view
+   * with unapplied edits. Returns the user's choice.
+   */
+  private async promptApplyDiscardCancel(): Promise<ApplyDiscardChoice | null | undefined> {
+    const name = this.displayName() || "this document";
+    const view = this.sourceTabLabel();
+    const ref = this.dialog.open<ApplyDiscardDialogComponent, ApplyDiscardDialogData, ApplyDiscardChoice>(
+      ApplyDiscardDialogComponent,
+      { data: { name, view }, width: "460px", autoFocus: false },
+    );
+    return firstValueFrom(ref.afterClosed());
+  }
+
+  /**
+   * Called when returning to the diagram view. Resizes the canvas so the
+   * diagram renders correctly at its previous zoom and position. Canvas
+   * dimensions are zeroed while hidden ([hidden] → display: none), so
+   * resized() must be called before fit-viewport.
+   */
+  private onReturnToDiagram(): void {
+    const mode = this.session.mode();
+    if (mode === "bpmn" && this.modeler) {
+      try {
+        const canvas = this.modeler.get("canvas");
+        canvas.resized();
+        canvas.zoom("fit-viewport");
+      } catch { /* ignore */ }
+    } else if (mode === "dmn" && this.dmnModeler) {
+      try {
+        const viewer = this.dmnViewer();
+        const canvas = viewer?.get("canvas");
+        canvas?.resized?.();
+        canvas?.zoom?.("fit-viewport");
+      } catch { /* ignore */ }
+    }
+  }
+
+  /**
+   * Forwards a user edit that bubbled up from the code editor through the panel
+   * into the page-level content handlers. Wired via the panel's
+   * `onUserEdit` input so edits reach the page even when the emitter-based
+   * output chain is not delivering (e.g. outside a user-event context).
+   */
+  onUserEdit = (value: string): void => {
+    this.onCodeContentChange(value);
+  };
+
+  /** Handle code editor content changes in the source view. */
+  onCodeContentChange(value: any): void {
+    if (this.session.mode() === "form") {
+      this.jsonContent.set(value as string);
+    } else {
+      this.xmlContent.set(value as string);
+    }
+    // A fresh edit supersedes any stale validation result, so Apply stays
+    // usable after the user fixes a previously invalid document.
+    this.codeIssues.set([]);
+  }
+
+  /**
+   * Before saving or publishing, ensure there are no unapplied code edits that
+   * would be silently lost. Prompts Apply / Discard / Cancel when needed.
+   * Returns false if the user cancelled.
+   */
+  private async ensureCodeApplied(): Promise<boolean> {
+    if (!this.sourceViewActive() || !this.codeModified()) return true;
+    const choice = await this.promptApplyDiscardCancel();
+    if (choice === "cancel" || choice === undefined) return false;
+    if (choice === "apply") {
+      await this.applyCodePanel();
+      return !this.codeModified();
+    }
+    return true;
   }
 
   private resetFormViews(): void {
@@ -2930,6 +3537,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     this.codeIssues.set([]);
     this.previewWidth.set(PREVIEW_DEFAULT_WIDTH);
     this.jsonHeight.set(JSON_DEFAULT_HEIGHT);
+    const id = this.session.activeTabId();
+    if (id !== null) {
+      this.tabViewModes.update((m) => ({ ...m, [id]: "diagram" }));
+    }
   }
 
   private resetDiagramViews(): void {
@@ -2938,6 +3549,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     this.xmlContent.set("");
     this.codeBaseline.set("");
     this.codeIssues.set([]);
+    const id = this.session.activeTabId();
+    if (id !== null) {
+      this.tabViewModes.update((m) => ({ ...m, [id]: "diagram" }));
+    }
   }
 
   // --------------------------------------------------------- code panels
@@ -2973,8 +3588,10 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   /** Close the visible code panel, prompting when there are unapplied edits. */
   async closeCodePanel(): Promise<void> {
     if (!this.confirmCloseIfModified()) return;
-    if (this.session.mode() === "form") this.jsonVisible.set(false);
-    else this.xmlVisible.set(false);
+    const id = this.session.activeTabId();
+    if (id !== null) {
+      this.tabViewModes.update((m) => ({ ...m, [id]: "diagram" }));
+    }
     this.codeBaseline.set("");
     this.codeIssues.set([]);
   }
@@ -2989,95 +3606,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    * on failure the visual editor is left untouched and the user's text is kept.
    */
   async applyCodePanel(): Promise<void> {
-    const mode = this.session.mode();
-    const value = this.currentCodeValue();
-    if (!value || !value.trim()) {
-      return this.notify("Nothing to apply.");
-    }
-
-    // Validate first - never touch the visual editor on invalid input.
-    try {
-      if (mode === "form") {
-        const size = checkSize(value, "form.json");
-        if (!size.ok) { this.codeIssues.set(size.issues); return; }
-        const parsed = checkJson(value);
-        if (!parsed.ok) { this.codeIssues.set(parsed.issues); return; }
-        const form = checkFormSchema(parsed.value);
-        if (!form.ok) { this.codeIssues.set(form.issues); return; }
-      } else {
-        const fileName = mode === "bpmn" ? "diagram.bpmn" : "decision.dmn";
-        const size = checkSize(value, fileName);
-        if (!size.ok) { this.codeIssues.set(size.issues); return; }
-        const xml = checkXmlWellFormed(value);
-        if (!xml.ok) { this.codeIssues.set(xml.issues); return; }
-      }
-    } catch (err) {
-      this.codeIssues.set([{ line: 1, column: 1, message: describeError(err) }]);
-      return;
-    }
-    this.codeIssues.set([]);
-
-    this.applyingCode.set(true);
-    try {
-      if (mode === "bpmn") {
-        if (!this.modeler) return this.notify("The BPMN editor is not ready yet.");
-        // Auto-generate diagram interchange (LTR) only when the document has no
-        // DI, so pasted BPMN without bpmndi still renders. Existing DI is kept
-        // untouched.
-        let xmlToImport = value;
-        if (!hasBpmnDi(value)) {
-          try {
-            const { layoutProcess } = await import("bpmn-auto-layout");
-            xmlToImport = (await layoutProcess(value)) as string;
-          } catch (err) {
-            console.warn("BPMN auto-layout failed, importing raw XML:", err);
-          }
-        }
-        await this.modeler.importXML(xmlToImport);
-        this.validation.revalidate();
-        const serialized = await this.currentContent();
-        const finalXml = serialized ?? value;
-        this.xmlContent.set(finalXml);
-        this.codeBaseline.set(finalXml);
-        this.syncBpmnProcessId(value);
-        await this.warnBpmnCrossReferences(value);
-        this.session.markDirty();
-        this.captureTabContent(finalXml);
-        this.notify("BPMN XML applied.");
-      } else if (mode === "dmn") {
-        if (!this.dmnModeler) return this.notify("The DMN editor is not ready yet.");
-        await this.dmnModeler.importXML(value);
-        const serialized = await this.currentContent();
-        const finalXml = serialized ?? value;
-        this.xmlContent.set(finalXml);
-        this.codeBaseline.set(finalXml);
-        this.syncDmnDecisionKey(value);
-        this.session.markDmnDirty();
-        this.captureTabContent(finalXml);
-        this.notify("DMN XML applied.");
-      } else if (mode === "form") {
-        if (!this.formEditor) return this.notify("The form editor is not ready yet.");
-        const schema = JSON.parse(value) as FormJsSchema;
-        try {
-          this.formEditor.importSchema(schema);
-        } catch (err) {
-          throw err;
-        }
-        this.jsonContent.set(value);
-        this.codeBaseline.set(value);
-        this.syncFormKeyFromSchema(schema);
-        this.session.markFormDirty();
-        this.session.updateFormSchema(schema);
-        this.captureTabContent(value);
-        this.notify("Form JSON applied.");
-      }
-    } catch (err) {
-      // Import failed: keep the visual editor untouched and keep the user's text.
-      this.codeIssues.set([{ line: 1, column: 1, message: describeError(err) }]);
-      return;
-    } finally {
-      this.applyingCode.set(false);
-    }
+    await this.importCodeIntoEditor();
   }
 
   private captureTabContent(content: string): void {

@@ -58,12 +58,18 @@ export type CodeLanguage = "xml" | "json";
         flex: 1 1 auto;
         min-height: 0;
         position: relative;
+        overflow: auto;
       }
       /* Dark theme for the editor surface, matching the modeler's dark side panes. */
       .cm-editor {
         height: 100%;
+        display: flex;
+        flex-direction: column;
       }
       .cm-scroller {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
         font-family: "Roboto Mono", "Consolas", "Menlo", monospace;
         font-size: 12px;
         line-height: 1.5;
@@ -90,8 +96,6 @@ export class CodeEditorComponent implements AfterViewInit, OnChanges, OnDestroy 
   private view: EditorView | null = null;
   /** True while we are applying a programmatic value change; suppresses re-emit. */
   private syncing = false;
-  /** Last value we emitted, so identical programmatic syncs are not re-emitted. */
-  private lastEmittedValue = "";
 
   /** Whether the editor currently has focus. */
   get focused(): boolean {
@@ -100,6 +104,9 @@ export class CodeEditorComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   ngAfterViewInit(): void {
     this.createEditor();
+    // Auto-focus so keyboard shortcuts (Ctrl+A select-all, etc.) work
+    // immediately when the panel opens, without requiring a manual click.
+    this.view?.focus();
   }
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -149,11 +156,12 @@ export class CodeEditorComponent implements AfterViewInit, OnChanges, OnDestroy 
           EditorView.editable.of(!this.readOnly),
           EditorView.updateListener.of((tr) => {
             if (this.syncing) return;
-            const next = tr.state.doc.toString();
-            if (next !== this.lastEmittedValue) {
-              this.lastEmittedValue = next;
-              this.valueChange.emit(next);
-            }
+            // Emit on every document change (including select-all + paste), not
+            // only when the text differs from the last emitted value: the dedup
+            // cache could otherwise swallow a legitimate edit that happens to
+            // match a previously emitted document.
+            if (!tr.docChanged) return;
+            this.valueChange.emit(tr.state.doc.toString());
           }),
         ],
       }),
@@ -164,7 +172,6 @@ export class CodeEditorComponent implements AfterViewInit, OnChanges, OnDestroy 
   private recreateEditor(): void {
     this.view?.destroy();
     this.view = null;
-    this.lastEmittedValue = "";
     this.createEditor();
   }
 }
