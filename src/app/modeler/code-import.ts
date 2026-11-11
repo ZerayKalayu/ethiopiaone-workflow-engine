@@ -11,7 +11,8 @@
  * parse, and nothing is ever rendered as HTML or executed.</p>
  */
 
-import type { FormJsSchema } from "../models/form.model";
+import type { FormJsSchema, FormJsonSchema } from "../models/form.model";
+import { fromJsonSchema } from "./form-schema-codec";
 
 /** Hard cap on document size (2 MB). */
 export const MAX_DOCUMENT_SIZE = 2 * 1024 * 1024;
@@ -126,14 +127,38 @@ export function checkXmlWellFormed(text: string): CheckResult<Document> {
   return { ok: true, value: document, issues: [] };
 }
 
-/** Whether the BPMN XML already carries diagram interchange. */
-export function hasBpmnDi(text: string): boolean {
-  return /<bpmndi:BPMNDiagram/.test(text) || /<bpmndi:BPMNPlane/.test(text);
+/** Local element names that constitute a BPMN diagram interchange section. */
+const BPMN_DI_ELEMENTS = new Set(["BPMNDiagram", "BPMNPlane", "BPMNShape", "BPMNEdge"]);
+
+function bpmnDiElementPresent(text: string): boolean {
+  // Match any opening tag and compare namespace-local names, so any prefix
+  // (`bpmndi:`, `di:`, ...) or no prefix at all counts.
+  const elementRegex = /<\s*([A-Za-z_][^\s/>]*)/g;
+  let match: RegExpExecArray | null;
+  while ((match = elementRegex.exec(text)) !== null) {
+    const full = match[1];
+    const local = full.includes(":") ? (full.split(":").pop() ?? full) : full;
+    if (BPMN_DI_ELEMENTS.has(local)) return true;
+  }
+  return false;
 }
 
-/** Whether the DMN XML already carries diagram interchange. */
+/** Whether the BPMN XML already carries diagram interchange. */
+export function hasBpmnDi(text: string): boolean {
+  return bpmnDiElementPresent(text);
+}
+
+/** Whether the DMN XML already carries diagram interchange. Tolerates any
+ *  namespace prefix on the DI elements. */
 export function hasDmnDi(text: string): boolean {
-  return /<dmndi:DMNDI/.test(text);
+  const elementRegex = /<\s*([A-Za-z_][^\s/>]*)/g;
+  let match: RegExpExecArray | null;
+  while ((match = elementRegex.exec(text)) !== null) {
+    const full = match[1];
+    const local = full.includes(":") ? (full.split(":").pop() ?? full) : full;
+    if (local === "DMNDI") return true;
+  }
+  return false;
 }
 
 /** `ethio:formDefinition/@formKey` values referenced in the BPMN XML. */
@@ -225,6 +250,30 @@ export function checkFormSchema(value: unknown): CheckResult<FormJsSchema> {
     return { ok: false, issues, error: "no components" };
   }
   return { ok: true, value: schema, issues: [] };
+}
+
+/**
+ * Detect whether a parsed form document is native form-js schema (has a
+ * `components` array) or Malam JSON Schema (has `properties`), and prepare it
+ * for `formEditor.importSchema()`.
+ *
+ * Returns the form-js schema ready for import, or null when the input is not
+ * a recognised form document.
+ */
+export function prepareFormSchema(parsed: unknown): FormJsSchema | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (Array.isArray(obj["components"])) {
+    // Already native form-js schema — import directly.
+    return obj as FormJsSchema;
+  }
+  if (obj["properties"] !== undefined) {
+    // Malam JSON Schema — convert via the codec layer.
+    return fromJsonSchema(obj as FormJsonSchema);
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------ formatting

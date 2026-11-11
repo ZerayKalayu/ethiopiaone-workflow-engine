@@ -61,6 +61,9 @@ export interface ImportedFile {
           <button mat-menu-item (click)="onCopy()">
             <mat-icon>content_copy</mat-icon> Copy to clipboard
           </button>
+          <button mat-menu-item (click)="onPaste()">
+            <mat-icon>paste</mat-icon> Paste from clipboard
+          </button>
           <button mat-menu-item (click)="onDownload()">
             <mat-icon>file_download</mat-icon> Download
           </button>
@@ -73,20 +76,20 @@ export interface ImportedFile {
           [language]="language"
           [value]="value"
           [readOnly]="readOnly"
-          (valueChange)="valueChange.emit($event)"
+          (valueChange)="onEditorValueChange($event)"
         ></app-code-editor>
       </div>
 
       <div class="code-panel__footer">
-        <div class="code-panel__status" [class.code-panel--has-issues]="hasIssues" [class.code-panel--modified]="modified">
-          {{ statusText }}
+        <div class="code-panel__status" [class.code-panel--has-issues]="hasIssues" [class.code-panel--modified]="modified" [class.code-panel--readonly]="readOnly">
+          {{ statusText }}{{ readOnly ? ' · Read-only' : '' }}
         </div>
 
         <div class="code-panel__actions">
           <button
             mat-stroked-button
             (click)="onRevert()"
-            [disabled]="!modified"
+            [disabled]="readOnly || !modified"
             matTooltip="Discard unapplied edits and reload the last applied document"
           >
             <mat-icon>undo</mat-icon> Revert
@@ -95,9 +98,11 @@ export interface ImportedFile {
             mat-stroked-button
             color="primary"
             (click)="onApply()"
-            [disabled]="!modified || hasIssues"
+            [disabled]="readOnly || !modified || hasIssues"
             [matTooltip]="
-              hasIssues
+              readOnly
+                ? 'This artifact is published and read-only; edits cannot be applied.'
+                : hasIssues
                 ? 'Fix the validation errors before applying'
                 : !modified
                 ? 'No unapplied changes'
@@ -233,6 +238,10 @@ export interface ImportedFile {
         color: #f57c00;
         font-weight: 600;
       }
+      .code-panel__status.code-panel--readonly {
+        color: #616161;
+        font-weight: 600;
+      }
       .code-panel__actions {
         display: flex;
         align-items: center;
@@ -304,6 +313,8 @@ export class CodePanelComponent {
   @Input() statusText = "Valid";
   /** Whether the editor is read-only. */
   @Input() readOnly = false;
+  /** Optional callback invoked when the user edits the document in the editor. */
+  @Input() onUserEdit?: (value: string) => void;
 
   get hasIssues(): boolean {
     return this.issues.length > 0;
@@ -365,6 +376,12 @@ export class CodePanelComponent {
     this.apply.emit();
   }
 
+  /** Forward a user edit coming from the CodeMirror editor to the page. */
+  onEditorValueChange(value: string): void {
+    this.valueChange.emit(value);
+    this.onUserEdit?.(value);
+  }
+
   onRevert(): void {
     this.revert.emit();
   }
@@ -375,6 +392,15 @@ export class CodePanelComponent {
 
   onCopy(): void {
     this.copy.emit();
+  }
+
+  onPaste(): void {
+    navigator.clipboard.readText().then((text: string) => {
+      this.valueChange.emit(text);
+      this.onUserEdit?.(text);
+    }).catch(() => {
+      // Clipboard access failed, silently ignore
+    });
   }
 
   onDownload(): void {

@@ -79,24 +79,132 @@ function isRequired(component: UnknownRecord): boolean {
   return component["required"] === true;
 }
 
+/** The option value form-js seeds a brand-new select with. */
+const FORM_JS_DEFAULT_VALUE = "value";
+
+/** One `{label, value}` choice of a select-like component. */
+interface FormJsOption {
+  label: string;
+  value: unknown;
+}
+
 /**
- * The `values` option list, in whichever of the two shapes form-js accepts.
- * Static selects use `valuesSource: 'static'` with `values`; dynamic ones use
- * `valuesSource: 'dynamic'` with an `options` expression, which has no JSON
- * Schema equivalent and is dropped.
+ * The `{label, value}` choices a select-like component offers, in document
+ * order, or `undefined` when it has no authored choices.
+ *
+ * <p>form-js 2.x dropped the `valuesSource` flag: a static list is recognised
+ * by the presence of `values` alone (its own `getOptionsSource` checks exactly
+ * that). The old `valuesSource !== 'static'` gate therefore rejected every
+ * component the 2.x editor produces and silently published an empty dropdown -
+ * the bug this codec exists to prevent.</p>
+ *
+ * <p>A brand-new select is seeded with a single placeholder
+ * `{label: 'Value', value: 'value'}`. That is form-js's default, not an
+ * authored option: persisting it is what made every published dropdown show the
+ * literal "Value", so a list that is exactly that placeholder counts as
+ * empty.</p>
  */
-function staticValues(component: UnknownRecord): unknown[] | undefined {
-  if (component["valuesSource"] !== "static") {
-    return undefined;
-  }
+function optionEntries(component: UnknownRecord): FormJsOption[] | undefined {
   const values = component["values"];
   if (!Array.isArray(values) || values.length === 0) {
     return undefined;
   }
-  return values.map((entry) => {
+  const entries: FormJsOption[] = values.map((entry) => {
     const option = asRecord(entry);
-    return option["value"] !== undefined ? option["value"] : entry;
+    const value = option["value"] !== undefined ? option["value"] : entry;
+    const label = option["label"] !== undefined ? String(option["label"]) : undefined;
+    return { value, label: label ?? String(value) };
   });
+  if (
+    entries.length === 1 &&
+    String(entries[0].value) === FORM_JS_DEFAULT_VALUE &&
+    entries[0].label === "Value"
+  ) {
+    return undefined;
+  }
+  return entries;
+}
+
+/** The raw option values of a component, or undefined when it has none. */
+function staticValues(component: UnknownRecord): unknown[] | undefined {
+  return optionEntries(component)?.map((option) => option.value);
+}
+
+/** The human-readable labels for a static `values` list, parallel to `staticValues`.
+ * Returns undefined when entries carry no explicit `label` (plain strings or
+ * bare `{value}` objects) -- then `x-form-js-enum-labels` is not written and
+ * the reader falls back to `label: value`. */
+function enumLabels(component: UnknownRecord): string[] | undefined {
+  const values = component["values"];
+  if (!Array.isArray(values) || values.length === 0) {
+    return undefined;
+  }
+  const labels: string[] = [];
+  for (const entry of values) {
+    const option = asRecord(entry);
+    const label = option["label"];
+    if (label === undefined) {
+      return undefined;
+    }
+    labels.push(String(label));
+  }
+  return labels;
+}
+
+/**
+ * The options a stored JSON Schema property carries, in the same precedence the
+ * citizen renderer uses: `x-form-js-values` (lossless label+value pairs), then
+ * JSON Schema `oneOf`, then `enum` paired with `x-form-js-enum-labels`.
+ *
+ * <p>`enum` alone is the oldest shape and cannot distinguish a label from its
+ * value, so it is the last resort. Any list that is just form-js's default
+ * placeholder is treated as empty.</p>
+ */
+function storedOptions(property: UnknownRecord): FormJsOption[] {
+  const fromPairs = property["x-form-js-values"];
+  if (Array.isArray(fromPairs) && fromPairs.length > 0) {
+    const pairs = fromPairs.map((entry) => {
+      const option = asRecord(entry);
+      const value = option["value"] !== undefined ? option["value"] : entry;
+      return { value, label: String(option["label"] ?? value) };
+    });
+    return withoutDefaultPlaceholder(pairs);
+  }
+
+  const oneOf = property["oneOf"];
+  if (Array.isArray(oneOf) && oneOf.length > 0) {
+    const pairs = oneOf.map((entry) => {
+      const option = asRecord(entry);
+      const value = option["const"] ?? option["enum"] ?? entry;
+      return { value, label: String(option["title"] ?? option["label"] ?? value) };
+    });
+    return withoutDefaultPlaceholder(pairs);
+  }
+
+  const allowed = Array.isArray(property["enum"]) ? (property["enum"] as unknown[]) : [];
+  if (allowed.length === 0) {
+    return [];
+  }
+  const labels = property["x-form-js-enum-labels"];
+  const labelList = Array.isArray(labels) ? (labels as unknown[]) : [];
+  return withoutDefaultPlaceholder(
+    allowed.map((value, i) => ({
+      value,
+      label: i < labelList.length && labelList[i] != null ? String(labelList[i]) : String(value),
+    })),
+  );
+}
+
+/** Drops a lone form-js default placeholder, which is not an authored option. */
+function withoutDefaultPlaceholder(options: FormJsOption[]): FormJsOption[] {
+  if (
+    options.length === 1 &&
+    String(options[0].value) === FORM_JS_DEFAULT_VALUE &&
+    options[0].label === "Value"
+  ) {
+    return [];
+  }
+  return options;
 }
 
 /**
@@ -153,6 +261,16 @@ export function toJsonSchema(formJsSchema: FormJsSchema): FormJsonSchema {
     const values = staticValues(component);
     if (values) {
       extras["enum"] = values;
+      // The lossless form: JSON Schema `enum` keeps only the value, so a select
+      // whose labels differ from its values ("Expired" -> "EXPIRED") comes back
+      // from the server with the wrong text. `x-form-js-values` carries both and
+      // is what the citizen renderer, the modeler and the backend validator read
+      // first.
+      extras["x-form-js-values"] = optionEntries(component);
+    }
+    const labels = enumLabels(component);
+    if (labels) {
+      extras["x-form-js-enum-labels"] = labels;
     }
     if (component["type"] !== undefined) {
       // The form-js component type is what the renderer needs to pick a
@@ -252,15 +370,16 @@ export function fromJsonSchema(jsonSchema: FormJsonSchema): FormJsSchema {
 
   const components = Object.entries(properties).map(([key, raw]) => {
     const property = asRecord(raw);
-    const allowed = Array.isArray(property["enum"]) ? (property["enum"] as unknown[]) : [];
-    // An enum with no recorded form-js type is a select, not a text field: the
-    // choices are in the schema, and reloading them as a text field would drop
-    // them from the very next save. The type name has to be form-js 2.x's
-    // ("select") - anything else is refused at import with "form field of type
-    // <x> not supported", which leaves a stored form that cannot be reopened.
+    const options = storedOptions(property);
+    // An option list with no recorded form-js type is a select, not a text
+    // field: the choices are in the schema, and reloading them as a text field
+    // would drop them from the very next save. The type name has to be form-js
+    // 2.x's ("select") - anything else is refused at import with "form field of
+    // type <x> not supported", which leaves a stored form that cannot be
+    // reopened.
     const formJsType = String(
       property["x-form-js-type"] ??
-        (allowed.length > 0 ? "select" : formJsTypeFor(String(property["type"] ?? ""))),
+        (options.length > 0 ? "select" : formJsTypeFor(String(property["type"] ?? ""))),
     );
 
     const component: UnknownRecord = {
@@ -313,9 +432,11 @@ export function fromJsonSchema(jsonSchema: FormJsonSchema): FormJsSchema {
     if (required.has(key)) {
       component["validate"] = { required: true };
     }
-    if (allowed.length > 0) {
-      component["valuesSource"] = "static";
-      component["values"] = allowed.map((value) => ({ value }));
+    if (options.length > 0) {
+      component["values"] = options.map((option) => ({
+        value: option.value,
+        label: option.label,
+      }));
     }
     if (FILE_COMPONENT_TYPES.has(formJsType)) {
       for (const [attribute, extra] of Object.entries(FILE_EXTRAS)) {
