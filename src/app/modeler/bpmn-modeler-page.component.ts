@@ -90,10 +90,12 @@ import { DmnCanvasComponent } from "./dmn-canvas.component";
 import { buildDmnVariableCatalog } from "../core/dmn/dmn-variable-catalog";
 import { normalizeInputClauseTypeRef } from "../core/dmn/dmn-input-binding";
 import { DmnInputPickerComponent } from "./dmn-input-picker.component";
+import { FormPagesComponent } from "./form-pages.component";
+import { applyPageAction, FormPageAction } from "./form-pages";
 // Referenced only inside an `@defer` block, so the form-js bundle (~690 kB) is
 // only downloaded when a form is actually opened - same as the other canvases.
 import { FormCanvasComponent } from "./form-canvas.component";
-import { fieldKeys, toJsonSchema } from "./form-schema-codec";
+import { fieldKeys, toJsonSchema, validatePages } from "./form-schema-codec";
 // FormHeader renders eagerly - it is a plain row of Material controls. The
 // preview is referenced only from an `@defer` block for the same reason as the
 // editor above: the form-js viewer it pulls in must stay out of the eager
@@ -198,6 +200,7 @@ function clamp(value: number, min: number, max: number): number {
     CodePanelComponent,
     ModelerToolbarComponent,
     TabStripComponent,
+    FormPagesComponent,
     PropertiesPanelComponent,
     SimulationPanelComponent,
     ProblemsPanelComponent,
@@ -336,6 +339,12 @@ function clamp(value: number, min: number, max: number): number {
             mode, @defer keeps form-js out of the eager bundle.
           -->
           @if (mode === 'form') {
+            <!-- Wizard page navigator: add / rename / reorder / delete pages. -->
+            <app-form-pages
+              [schema]="formSchema()"
+              (action)="onFormPagesAction($event)"
+            ></app-form-pages>
+
             @defer (on immediate) {
               <app-form-canvas
                 [hidden]="sourceViewActive()"
@@ -1484,6 +1493,7 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    */
   @ViewChild("layout") layoutEl?: ElementRef<HTMLElement>;
   @ViewChild("canvasPane") canvasPane?: ElementRef<HTMLElement>;
+  @ViewChild("formCanvas") formCanvas?: FormCanvasComponent;
   private readonly host = inject(ElementRef) as ElementRef<HTMLElement>;
 
   /**
@@ -2247,6 +2257,20 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
    */
   async saveWorkflow(): Promise<void> {
     if (!(await this.ensureCodeApplied())) return;
+
+    // Wizard forms are validated the same way before saving as before
+    // publishing - a multi-page form with empty pages, misplaced fields or bad
+    // visibility must not reach a draft. Classic (page-less) forms skip this.
+    const pageIssues = this.wizardPageIssues();
+    if (pageIssues.length > 0) {
+      this.packageIssues.set(pageIssues);
+      this.notify(
+        `Wizard validation failed - ${pageIssues.length} error(s) block saving: ${pageIssues.map((i) => i.message).join(" ")}`,
+      );
+      this.showProblems();
+      return;
+    }
+
     if (this.session.serviceBinding()) {
       await this.saveWorkflowDraft();
       return;
@@ -2565,6 +2589,29 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   }
 
   /**
+   * Wizard structural validation for the open form, as errors only.
+   *
+   * <p>Shared by Save and Publish: a multi-page form must carry unique page
+   * keys, no empty pages, no fields outside pages and parseable visibility
+   * expressions before it can be shipped. A classic (page-less) form is not a
+   * wizard and returns no issues, so existing single-page behaviour is untouched.</p>
+   */
+  private wizardPageIssues(): ValidationIssue[] {
+    if (this.session.mode() !== "form") return [];
+    const issues = validatePages(this.formSchema());
+    // Wizard findings surface as Problems-tab entries; the error severity is
+    // what Save and Publish refuse to ship with.
+    return issues
+      .filter((issue) => issue.severity === "error")
+      .map((issue) => ({
+        severity: "error" as const,
+        elementId: issue.pageKey,
+        elementName: issue.pageKey,
+        message: `${issue.code}: ${issue.message}`,
+      }));
+  }
+
+  /**
    * Validates and makes the process model live - the single Publish verb.
    *
    * <p>For an unbound document it is the existing one-click package flow
@@ -2577,6 +2624,20 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
   async publishWorkflow(): Promise<void> {
     if (this.lifecycleBusy()) return;
     if (!(await this.ensureCodeApplied())) return;
+
+    // Wizard forms must be structurally valid before they can be published:
+    // unique page keys, no empty pages, no fields outside pages, a single
+    // trailing Review & Submit page and parseable visibility expressions.
+    // A classic (page-less) form skips this and publishes exactly as before.
+    const pageIssues = this.wizardPageIssues();
+    if (pageIssues.length > 0) {
+      this.packageIssues.set(pageIssues);
+      this.notify(
+        `Wizard validation failed - ${pageIssues.length} error(s) block publishing: ${pageIssues.map((i) => i.message).join(" ")}`,
+      );
+      this.showProblems();
+      return;
+    }
 
     if (!this.session.serviceBinding()) {
       return this.deployProcessModel();
@@ -2941,6 +3002,14 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     if (this.jsonVisible() && !this.codeModified()) {
       void this.refreshCodeContent("form");
     }
+  }
+
+  /** Applies a designer wizard-page action (add / rename / move / delete / convert / move-field). */
+  onFormPagesAction(action: FormPageAction): void {
+    const schema = this.formDocument()?.schema ?? { type: "default", keyed: true, components: [] };
+    const next = applyPageAction(schema, action);
+    if (JSON.stringify(next) === JSON.stringify(schema)) return;
+    void this.formCanvas?.applyEditorSchema(next);
   }
 
   /** Whether the form's service type is locked to the selected service's type. */

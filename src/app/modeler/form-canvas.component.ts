@@ -102,6 +102,16 @@ export class FormCanvasComponent implements AfterViewInit, OnChanges, OnDestroy 
     return this.editor ? (this.editor.saveSchema() as FormJsSchema) : null;
   }
 
+  /**
+   * Applies an externally computed editor document - today that is the result of
+   * a wizard page operation ({@code applyPageAction} in {@code form-pages.ts})
+   * - through exactly the same re-import path an outside edit would take, so the
+   * dirty flag, the preview and the JSON panel all see it.
+   */
+  applyEditorSchema(schema: FormJsSchema): void {
+    this.importDocument(schema);
+  }
+
   private create(): void {
     this.editor = new FormEditor({
       container: this.canvasEl.nativeElement,
