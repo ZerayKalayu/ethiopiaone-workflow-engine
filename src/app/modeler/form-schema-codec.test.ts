@@ -1,4 +1,4 @@
-import { fromJsonSchema, toJsonSchema } from "./form-schema-codec";
+import { fromJsonSchema, toJsonSchema, validatePages } from "./form-schema-codec";
 
 /**
  * The codec round trip, as a plain node script (same shape as the DMN tests:
@@ -181,6 +181,196 @@ const componentsOf = (schema: unknown) =>
   ])));
   const twice = toJsonSchema(fromJsonSchema(once));
   check("second round trip is identical", JSON.stringify(once) === JSON.stringify(twice), { once, twice });
+}
+
+// --- multi-page (wizard) -------------------------------------------------------
+
+/**
+ * A page container as the designer writes it: a `group` carrying `x-page`.
+ * Mirrors what the designer will build, including the flat (un-nested) payload
+ * the group keeps via its pathed-without-path semantics.
+ */
+const pageGroup = (key: string, label: string, fields: string[], extra: Record<string, unknown> = {}) => ({
+  type: "group",
+  id: `page-${key}`,
+  key: `page-${key}`,
+  label,
+  showOutline: true,
+  components: fields.map((field) => ({ id: field, key: field, type: "textfield", label: field })),
+  "x-page": { key, title: label, fields },
+  ...extra,
+});
+
+{
+  // A wizard document publishes pages next to the flat properties.
+  const schema = toJsonSchema(
+    doc(
+      pageGroup("applicant", "Applicant information", ["firstName"]),
+      pageGroup("passport", "Passport details", ["passportNumber"]),
+    ),
+  );
+  const pages = schema["x-form-js-pages"] as Array<Record<string, unknown>> | undefined;
+  check("emits x-form-js-pages for a wizard form", Array.isArray(pages) && (pages?.length ?? 0) === 2, schema);
+  check(
+    "keeps the stored properties flat (no page-nested objects)",
+    !JSON.stringify(schema).includes("page-applicant"),
+    schema,
+  );
+  check(
+    "derives the page field lists",
+    JSON.stringify(pages?.[0]?.["fields"]) === JSON.stringify(["firstName"]),
+    pages?.[0]?.["fields"],
+  );
+  check(
+    "stores the page titles",
+    pages?.[1]?.["title"] === "Passport details",
+    pages?.[1]?.["title"],
+  );
+}
+
+{
+  // A classic document keeps no pages at all.
+  const schema = toJsonSchema(doc(select("reason", [{ value: "EXPIRED", label: "Expired" }])));
+  check("a classic document stores no pages", (schema as Record<string, unknown>)["x-form-js-pages"] === undefined, schema);
+}
+
+{
+  // Wizard round trip: stored pages rebuild the group containers, and the
+  // second pass is byte-identical (save/publish/save may not drift).
+  const wizard = doc(
+    pageGroup("applicant", "Applicant information", ["firstName"]),
+    pageGroup("passport", "Passport details", ["passportNumber"]),
+    {
+      type: "group",
+      id: "page-review",
+      key: "page-review",
+      label: "Review & Submit",
+      showOutline: true,
+      components: [],
+      "x-page": { key: "review", title: "Review & Submit", review: true, fields: [] },
+    },
+  );
+  const once = toJsonSchema(wizard);
+  const back = fromJsonSchema(once);
+  const groups = (back as unknown as { components: Array<Record<string, unknown>> }).components.filter(
+    (component) => component["type"] === "group",
+  );
+  check("a stored wizard rebuilds group containers", groups.length === 3, groups);
+  const reviewGroup = groups[2] ?? {};
+  check("the review page is marked for review", (reviewGroup["x-page"] as Record<string, unknown>)["review"] === true, reviewGroup);
+  const twice = toJsonSchema(back);
+  check("wizard round trip is identical on the second pass", JSON.stringify(once) === JSON.stringify(twice), { once, twice });
+}
+
+{
+  // The pages own the field lists, but the flat properties still carry every
+  // field the backend validator and the submission contract need.
+  const schema = toJsonSchema(
+    doc(
+      pageGroup("applicant", "Applicant information", ["firstName"]),
+      pageGroup("passport", "Passport details", ["passportNumber"]),
+    ),
+  );
+  check(
+    "flat properties still carry the page fields",
+    Object.keys((schema["properties"] as Record<string, unknown>) as object).length === 2,
+    schema,
+  );
+}
+
+// --- multi-page validation ----------------------------------------------------
+
+{
+  const ok = doc(pageGroup("applicant", "Applicant information", ["firstName"]));
+  const issues = validatePages(ok, { checkVisibility: () => null });
+  check("a well-formed single-page wizard has no issues", issues.length === 0, issues);
+
+  const duplicate = doc(
+    pageGroup("applicant", "Applicant information", ["firstName"]),
+    pageGroup("applicant", "Applicant details", ["lastName"]),
+  );
+  const duplicateIssues = validatePages(duplicate);
+  check(
+    "duplicate page keys are errors",
+    duplicateIssues.some((issue) => issue.code === "duplicate-page-key" && issue.severity === "error"),
+    duplicateIssues,
+  );
+
+  const empty = doc(pageGroup("applicant", "Applicant information", []));
+  const emptyIssues = validatePages(empty);
+  check(
+    "an empty page is an error",
+    emptyIssues.some((issue) => issue.code === "empty-page"),
+    emptyIssues,
+  );
+
+  const outside = doc(
+    pageGroup("applicant", "Applicant information", ["firstName"]),
+    { id: "loose", key: "loose", type: "textfield", label: "Loose" },
+  );
+  const outsideIssues = validatePages(outside);
+  check(
+    "a field outside any page is an error",
+    outsideIssues.some((issue) => issue.code === "field-outside-pages"),
+    outsideIssues,
+  );
+
+  const duplicateField = doc(
+    pageGroup("applicant", "Applicant information", ["firstName"]),
+    pageGroup("passport", "Passport details", ["firstName"]),
+  );
+  const duplicateFieldIssues = validatePages(duplicateField);
+  check(
+    "a field on two pages is an error",
+    duplicateFieldIssues.some((issue) => issue.code === "duplicate-field"),
+    duplicateFieldIssues,
+  );
+
+  const reviewFirst = doc(
+    pageGroup("review", "Review & Submit", [], { "x-page": { key: "review", title: "Review & Submit", review: true, fields: [] } }),
+    pageGroup("applicant", "Applicant information", ["firstName"]),
+  );
+  const reviewIssues = validatePages(reviewFirst);
+  check(
+    "the review page must be last",
+    reviewIssues.some((issue) => issue.code === "review-not-last"),
+    reviewIssues,
+  );
+
+  const missingKey = doc({
+    type: "group",
+    label: "Applicant information",
+    components: [{ id: "firstName", key: "firstName", type: "textfield" }],
+    "x-page": { title: "Applicant information", fields: ["firstName"] },
+  });
+  const missingKeyIssues = validatePages(missingKey);
+  check(
+    "a page without a key is an error",
+    missingKeyIssues.some((issue) => issue.code === "missing-page-key"),
+    missingKeyIssues,
+  );
+
+  const badVisibility = doc(pageGroup("applicant", "Applicant information", ["firstName"], { "x-page": { key: "applicant", title: "Applicant information", visibleWhen: "this is not a unary test", fields: ["firstName"] } }));
+  const visibilityIssues = validatePages(badVisibility, { checkVisibility: () => "not a unary test" });
+  check(
+    "an invalid visibility expression is an error",
+    visibilityIssues.some((issue) => issue.code === "invalid-visibility"),
+    visibilityIssues,
+  );
+
+  const classic = doc(select("reason", [{ value: "EXPIRED", label: "Expired" }]));
+  check("a classic form has no page issues", validatePages(classic).length === 0);
+
+  const nested = doc(
+    pageGroup("applicant", "Applicant information", ["firstName"]),
+    { type: "group", label: "Outer", components: [pageGroup("nested-page", "Nested", ["other"])] },
+  );
+  const nestedIssues = validatePages(nested);
+  check(
+    "a nested page is an error",
+    nestedIssues.some((issue) => issue.code === "nested-page"),
+    nestedIssues,
+  );
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

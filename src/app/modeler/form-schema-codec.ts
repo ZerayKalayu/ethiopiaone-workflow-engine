@@ -58,8 +58,14 @@ function* dataComponents(components: unknown[]): Generator<UnknownRecord> {
   for (const raw of components) {
     const component = asRecord(raw);
     const children = component["components"];
-    if (Array.isArray(children) && (CONTAINER_TYPES.has(String(component["type"])) || !component["key"])) {
-      // A container, or a row/panel: recurse, and do not treat it as a field.
+    if (
+      Array.isArray(children) &&
+      (CONTAINER_TYPES.has(String(component["type"])) || isPageComponent(component) || !component["key"])
+    ) {
+      // A container, a wizard page, or a row/panel: recurse, and do not treat
+      // it as a field. A page carries a `key` of its own (to be addressable by
+      // the designer), so it must be named explicitly here - otherwise the page
+      // itself would be published as a field named `page-applicant`.
       yield* dataComponents(children);
       continue;
     }
@@ -207,6 +213,359 @@ function withoutDefaultPlaceholder(options: FormJsOption[]): FormJsOption[] {
   return options;
 }
 
+/* ------------------------------------------------------------------------- *
+ * Multi-page (wizard) forms
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Multi-page (wizard) forms: a page is an ordinary form-js `group` container
+ * that carries a page definition under {@link PAGE_PROP}.
+ *
+ * <p>Groups are used rather than a new component type because every renderer
+ * already knows them (a custom `step` type would throw
+ * "form field of type step not supported" in any viewer that had not
+ * registered it), and because a group is `pathed` without a `path`, so its
+ * children keep their field keys at the root of the submitted data. The payload
+ * of a five-page wizard is byte-identical to the payload of the same fields in
+ * a one-page form - which is what keeps the submission contract and the
+ * backend validator unchanged.</p>
+ *
+ * <p>The pages are stored next to `properties` under {@link PAGES_KEY};
+ * `properties` itself stays flat. A document with no page containers at all
+ * therefore round-trips exactly as before and renders as one page.</p>
+ */
+export const PAGES_KEY = "x-form-js-pages";
+export const PAGE_PROP = "x-page";
+/** Prefix of a page container's `id`/`key`, so it cannot collide with a field. */
+export const PAGE_COMPONENT_PREFIX = "page-";
+
+/** One wizard page, as authored in the designer and stored in the schema. */
+export interface FormPage {
+  /** Stable slug the runtime and drafts address the page by. */
+  key: string;
+  /** English title shown in the stepper and as the page heading. */
+  title: string;
+  /** Amharic title, when authored. Falls back to {@link title}. */
+  titleAm?: string;
+  description?: string;
+  /**
+   * FEEL unary test (the same dialect form-js `conditional.hide` uses). The
+   * page is skipped when it evaluates to true, e.g. `docValid = false`.
+   */
+  visibleWhen?: string | null;
+  /** Marks the auto-generated "Review & Submit" page. */
+  review?: boolean;
+  /** Ordered field keys of the page, derived from the container's children. */
+  fields: string[];
+}
+
+export type PageIssueCode =
+  | "missing-page-key"
+  | "duplicate-page-key"
+  | "missing-page-title"
+  | "empty-page"
+  | "page-has-path"
+  | "nested-page"
+  | "duplicate-field"
+  | "field-outside-pages"
+  | "multiple-review-pages"
+  | "review-not-last"
+  | "review-has-fields"
+  | "invalid-visibility";
+
+/** One problem found in a wizard form. `error` blocks publishing. */
+export interface PageIssue {
+  code: PageIssueCode;
+  severity: "error" | "warning";
+  message: string;
+  pageKey?: string;
+  fieldKey?: string;
+}
+
+/** Hooks the designer supplies; the codec itself stays dependency-free. */
+export interface PageValidationOptions {
+  /**
+   * Parses a FEEL unary test, returning an error message or null. The designer
+   * passes form-js' own `ConditionChecker` so the runtime and the validator
+   * cannot disagree about what is a valid expression.
+   */
+  checkVisibility?: (expression: string) => string | null;
+}
+
+/** Whether a component is a wizard page rather than a plain container/field. */
+export function isPageComponent(component: unknown): boolean {
+  return asRecord(component)[PAGE_PROP] !== undefined;
+}
+
+/** The trimmed string, or undefined when it is missing or blank. */
+function trimmed(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+/** A component subtree's field keys, in document order. */
+export function fieldKeysOf(components: unknown): string[] {
+  if (!Array.isArray(components)) {
+    return [];
+  }
+  return Array.from(dataComponents(components), (component) => String(component["key"]));
+}
+
+/** The page a container declares, with its fields derived from its children. */
+function pageOfComponent(component: UnknownRecord): FormPage {
+  const metadata = asRecord(component[PAGE_PROP]);
+  const rawKey =
+    trimmed(metadata["key"]) ??
+    trimmed(component["key"])?.replace(new RegExp(`^${PAGE_COMPONENT_PREFIX}`), "");
+  const key = rawKey ?? "";
+  const page: FormPage = {
+    key,
+    title: trimmed(metadata["title"]) ?? trimmed(component["label"]) ?? key,
+    fields: fieldKeysOf(component["components"]),
+  };
+  const titleAm = trimmed(metadata["titleAm"]);
+  if (titleAm) {
+    page.titleAm = titleAm;
+  }
+  const description = trimmed(metadata["description"]);
+  if (description) {
+    page.description = description;
+  }
+  const visibleWhen = trimmed(metadata["visibleWhen"]);
+  if (visibleWhen) {
+    page.visibleWhen = visibleWhen;
+  }
+  if (metadata["review"] === true) {
+    page.review = true;
+  }
+  return page;
+}
+
+/**
+ * The pages of an editor document, in order.
+ *
+ * <p>Only top-level containers count as pages; a page nested inside another
+ * container is reported by {@link validatePages} instead of being silently
+ * recognised.</p>
+ */
+export function documentPages(schema: FormJsSchema | null | undefined): FormPage[] {
+  const components = schema?.components;
+  if (!Array.isArray(components)) {
+    return [];
+  }
+  return components
+    .map(asRecord)
+    .filter(isPageComponent)
+    .map(pageOfComponent);
+}
+
+/** The pages stored in a JSON Schema, ignoring malformed entries. */
+function storedPages(jsonSchema: FormJsonSchema): FormPage[] {
+  const raw = jsonSchema[PAGES_KEY];
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const pages: FormPage[] = [];
+  for (const entry of raw) {
+    const page = asRecord(entry);
+    const key = trimmed(page["key"]);
+    if (!key) {
+      continue;
+    }
+    const fields = Array.isArray(page["fields"])
+      ? (page["fields"] as unknown[]).map((field) => String(field))
+      : [];
+    const normalised: FormPage = {
+      key,
+      title: trimmed(page["title"]) ?? key,
+      fields,
+    };
+    const titleAm = trimmed(page["titleAm"]);
+    if (titleAm) {
+      normalised.titleAm = titleAm;
+    }
+    const description = trimmed(page["description"]);
+    if (description) {
+      normalised.description = description;
+    }
+    const visibleWhen = trimmed(page["visibleWhen"]);
+    if (visibleWhen) {
+      normalised.visibleWhen = visibleWhen;
+    }
+    if (page["review"] === true) {
+      normalised.review = true;
+    }
+    pages.push(normalised);
+  }
+  return pages;
+}
+
+/** Wraps stored page definitions back into form-js group containers. */
+function pageComponentsOf(pages: FormPage[], components: UnknownRecord[]): FormJsSchema {
+  const byKey = new Map(components.map((component) => [String(component["key"]), component]));
+  const claimed = new Set<string>();
+
+  const pageComponents = pages.map((page) => {
+    const fields = page.fields.filter((field) => byKey.has(field));
+    fields.forEach((field) => claimed.add(field));
+    return {
+      type: "group",
+      id: `${PAGE_COMPONENT_PREFIX}${page.key}`,
+      key: `${PAGE_COMPONENT_PREFIX}${page.key}`,
+      label: page.title,
+      showOutline: true,
+      components: fields.map((field) => byKey.get(field)),
+      [PAGE_PROP]: { ...page, fields },
+    };
+  });
+
+  // A property the pages do not claim is kept as a loose top-level component
+  // rather than dropped: the data must not disappear, and validatePages then
+  // reports it as a field outside any page.
+  const loose = components.filter((component) => !claimed.has(String(component["key"])));
+  return { type: "default", keyed: true, components: [...pageComponents, ...loose] };
+}
+
+/** Every page-typed container in the document, at any depth. */
+function nestedPageContainers(components: unknown[], depth = 0): Array<{ component: UnknownRecord; depth: number }> {
+  const found: Array<{ component: UnknownRecord; depth: number }> = [];
+  for (const raw of components) {
+    const component = asRecord(raw);
+    if (isPageComponent(component)) {
+      found.push({ component, depth });
+    }
+    const children = component["components"];
+    if (Array.isArray(children)) {
+      found.push(...nestedPageContainers(children, depth + 1));
+    }
+  }
+  return found;
+}
+
+/**
+ * Everything the designer must fix before a wizard form can be published.
+ *
+ * <p>Returns an empty list for a classic (page-less) form: the rules only apply
+ * once the author has started splitting the form into pages. `error` issues
+ * block publishing; `warning` issues are surfaced but do not.</p>
+ */
+export function validatePages(
+  schema: FormJsSchema | null | undefined,
+  options: PageValidationOptions = {},
+): PageIssue[] {
+  const components = Array.isArray(schema?.components) ? ((schema?.components ?? []) as unknown[]) : [];
+  if (components.length === 0) {
+    return [];
+  }
+
+  const topLevel = components.map(asRecord).filter(isPageComponent);
+  if (topLevel.length === 0) {
+    return [];
+  }
+
+  const issues: PageIssue[] = [];
+  const error = (code: PageIssueCode, message: string, extra: Partial<PageIssue> = {}) =>
+    issues.push({ code, severity: "error", message, ...extra });
+  const warning = (code: PageIssueCode, message: string, extra: Partial<PageIssue> = {}) =>
+    issues.push({ code, severity: "warning", message, ...extra });
+
+  const pages = topLevel.map((component) => ({ component, page: pageOfComponent(component) }));
+  const seenKeys = new Set<string>();
+  const fieldOwner = new Map<string, string>();
+  let reviewCount = 0;
+
+  for (const { component, page } of pages) {
+    if (!page.key) {
+      error("missing-page-key", "A page has no key. Every page needs a stable key.");
+    } else if (seenKeys.has(page.key)) {
+      error("duplicate-page-key", `More than one page uses the key "${page.key}".`, { pageKey: page.key });
+    } else {
+      seenKeys.add(page.key);
+    }
+
+    const label = trimmed(asRecord(component[PAGE_PROP])["title"]) ?? trimmed(component["label"]);
+    if (!label) {
+      warning("missing-page-title", `Page "${page.key || "?"}" has no title; its key will be shown instead.`, {
+        pageKey: page.key,
+      });
+    }
+
+    if (trimmed(component["path"])) {
+      error(
+        "page-has-path",
+        `Page "${page.key}" sets a data path, which would nest its fields under ${String(component["path"])} and change the submitted payload. Remove the path.`,
+        { pageKey: page.key },
+      );
+    }
+
+    if (page.fields.length === 0 && page.review !== true) {
+      error("empty-page", `Page "${page.key}" has no fields. Add a field or delete the page.`, { pageKey: page.key });
+    }
+
+    if (page.review === true) {
+      reviewCount++;
+      if (page.fields.length > 0) {
+        warning(
+          "review-has-fields",
+          `Review page "${page.key}" contains fields; the review page is generated from the data, not authored.`,
+          { pageKey: page.key },
+        );
+      }
+    }
+
+    for (const fieldKey of page.fields) {
+      const owner = fieldOwner.get(fieldKey);
+      if (owner !== undefined && owner !== page.key) {
+        error(
+          "duplicate-field",
+          `Field "${fieldKey}" appears on both "${owner}" and "${page.key}". Each field belongs to exactly one page.`,
+          { pageKey: page.key, fieldKey },
+        );
+      } else {
+        fieldOwner.set(fieldKey, page.key);
+      }
+    }
+
+    const visibleWhen = trimmed(page.visibleWhen);
+    if (visibleWhen && options.checkVisibility) {
+      const problem = options.checkVisibility(visibleWhen);
+      if (problem) {
+        error("invalid-visibility", `Page "${page.key}" has an invalid visibility expression: ${problem}`, {
+          pageKey: page.key,
+        });
+      }
+    }
+
+  }  if (reviewCount > 1) {
+    error("multiple-review-pages", "A form can have only one Review & Submit page.");
+  }
+  const lastPage = pages[pages.length - 1].page;
+  if (reviewCount === 1 && lastPage.review !== true) {
+    error(
+      "review-not-last",
+      `The Review & Submit page must be the last page; "${lastPage.key}" is after it.`,
+      { pageKey: lastPage.key },
+    );
+  }
+
+  for (const fieldKey of fieldKeysOf(components)) {
+    if (!fieldOwner.has(fieldKey)) {
+      error("field-outside-pages", `Field "${fieldKey}" is not on any page. Move it into a page.`, { fieldKey });
+    }
+  }
+
+  for (const { component, depth } of nestedPageContainers(components)) {
+    if (depth > 0) {
+      error(
+        "nested-page",
+        `Page "${trimmed(asRecord(component[PAGE_PROP])["key"]) ?? "?"}" is nested inside another container; pages must be top-level.`,
+        { pageKey: trimmed(asRecord(component[PAGE_PROP])["key"]) },
+      );
+    }
+  }
+
+  return issues;
+}
+
 /**
  * form-js editor document to the JSON Schema stored in `form_definition.fields`.
  *
@@ -300,6 +659,22 @@ export function toJsonSchema(formJsSchema: FormJsSchema): FormJsonSchema {
   const schema: FormJsonSchema = { type: "object", properties };
   if (required.length > 0) {
     schema["required"] = required;
+  }
+  const pages = documentPages(formJsSchema);
+  if (pages.length > 0) {
+    // Wizard forms persist their pages next to the flat `properties` they are
+    // derived from; the properties themselves stay untouched, so the submitted
+    // payload and the backend validator keep working exactly as before.
+    const storedPages = pages.map((page) => ({
+      key: page.key,
+      title: page.title,
+      ...(page.titleAm !== undefined ? { titleAm: page.titleAm } : {}),
+      ...(page.description !== undefined ? { description: page.description } : {}),
+      ...(page.visibleWhen !== undefined ? { visibleWhen: page.visibleWhen } : {}),
+      ...(page.review !== undefined ? { review: page.review } : {}),
+      fields: page.fields,
+    }));
+    schema[PAGES_KEY] = storedPages;
   }
   return schema;
 }
@@ -448,7 +823,13 @@ export function fromJsonSchema(jsonSchema: FormJsonSchema): FormJsSchema {
     return component;
   });
 
-  return { type: "default", keyed: true, components };
+  const pages = storedPages(jsonSchema);
+  if (pages.length === 0) {
+    // No wizard pages: the flat single stack, as before.
+    return { type: "default", keyed: true, components };
+  }
+  // Wizard pages were stored; rebuild the group containers the editor shows.
+  return pageComponentsOf(pages, components);
 }
 
 /** The form-js component type for a JSON Schema primitive. */
