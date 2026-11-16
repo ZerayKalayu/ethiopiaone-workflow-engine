@@ -1299,6 +1299,17 @@ return this.saveAsForm(content);
   }
 
   /**
+   * Updates the form document's schema so that the {@link formSchema} computed
+   * in {@link BpmnModelerPageComponent} and the {@code app-form-pages} host
+   * component pick up the new page layout (x-form-js-pages array).
+   */
+  setFormSchema(schema: FormJsSchema): void {
+    const def = this._formDocument();
+    if (!def) return;
+    this._formDocument.set({ ...def, schema, updatedAt: new Date().toISOString() });
+  }
+
+  /**
    * Scopes the form to one service type (the backend's type <em>code</em>,
    * upper-cased server-side). Blank means the form applies to every type of the
    * service - a different document, with its own version chain.

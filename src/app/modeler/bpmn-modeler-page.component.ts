@@ -2996,11 +2996,23 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
 
   onFormSchemaChanged(): void {
     const schema = this.formEditor?.saveSchema?.();
-    if (schema) this.session.updateFormSchema(schema as FormJsSchema);
+    if (schema) {
+      this.session.updateFormSchema(schema as FormJsSchema);
+      this.updateFormInputIfNeeded(schema as FormJsSchema);
+    }
     // Keep the JSON code panel in sync with the editor, but never overwrite
     // unapplied code edits on every keystroke.
     if (this.jsonVisible() && !this.codeModified()) {
       void this.refreshCodeContent("form");
+    }
+  }
+
+  /** Ensure formInput stays in sync when schema changes, but only for multi-page forms
+   * that have x-form-js-pages in their schema. Legacy single-page forms are
+   * unaffected, preserving the "work exactly as before" constraint. */
+  private updateFormInputIfNeeded(schema: FormJsSchema): void {
+    if (schema['x-form-js-pages'] !== undefined) {
+      this.formInput.set(schema);
     }
   }
 
@@ -3010,6 +3022,12 @@ export class BpmnModelerPageComponent implements OnInit, OnDestroy {
     const next = applyPageAction(schema, action);
     if (JSON.stringify(next) === JSON.stringify(schema)) return;
     void this.formCanvas?.applyEditorSchema(next);
+    this.updateFormInputIfNeeded(next);
+    // Synchronize the session's form document schema so that the
+    // {@link formSchema} computed and the {@code app-form-pages} host component
+    // receive the updated schema (with x-form-js-pages) and the Pages Navigator
+    // renders the new page(s).
+    this.session.setFormSchema(next);
   }
 
   /** Whether the form's service type is locked to the selected service's type. */
